@@ -3,17 +3,7 @@
 TOBB ETÜ QuanT 5-qubit kuantum bilgisayarı için kalibrasyon tabanlı gürültü tahmini ve
 dijital ikiz platformu. Mimari kararlar için bkz. `docs/`.
 
-## Karar (2026-09): açık kaynak, esnek qubit fazı
 
-İlk fazda gerçek QuanT bağlantısı yok. Bunun yerine:
-- **Kalibrasyon:** Qiskit'in resmi Fake Provider'ındaki, artık emekli gerçek IBM
-  cihazlarının anonimleştirilmiş kalibrasyon verileri (`integrations/quant-adapter`).
-- **Qubit sayısı:** sabit bir tavan yok; `/circuits/validate` devreyi reddetmez,
-  bunun yerine simülasyon maliyetine göre bilgilendirici bir `simulation_risk`
-  notu döner (low / medium / high).
-
-QuanT erişimi geldiğinde `QUANT_ADAPTER_MODE=live` ile gerçek donanıma geçilecek;
-API/worker sözleşmesi değişmeyecek.
 
 ## Dizin yapısı
 
