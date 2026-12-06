@@ -1,8 +1,14 @@
 # QuanT Dijital İkiz Platformu
 
-TOBB ETÜ QuanT 5-qubit kuantum bilgisayarı için kalibrasyon tabanlı gürültü tahmini ve
-dijital ikiz platformu. Mimari kararlar için bkz. `docs/`.
+Kalibrasyon tabanlı kuantum gürültü tahmini ve dijital ikiz platformu. Bir kuantum
+devresinin gürültülü cihazda nasıl davranacağını, ideal simülasyon ve Qiskit Aer
+baseline'ı ile karşılaştırmalı olarak makine öğrenmesiyle tahmin eder.
 
+Proje TOBB ETÜ QuanT 5-qubit bilgisayarı için başladı; güncel kapsamda esnek qubit
+sayısı ve Qiskit fake backend kalibrasyonlarıyla çalışır.
+
+- Kapsam ve mimari kararlar: [docs/decisions.md](docs/decisions.md)
+- Yol haritası: [docs/roadmap.md](docs/roadmap.md)
 
 
 ## Dizin yapısı
@@ -24,10 +30,10 @@ dijital ikiz platformu. Mimari kararlar için bkz. `docs/`.
 | `POST /circuits/validate` | OpenQASM 2.0/3.0 devre doğrulama, özellik çıkarımı, PostgreSQL'e kayıt |
 | `GET /circuits` | Kaydedilmiş devre geçmişi |
 | `GET /calibration/backends` | Kullanılabilir açık kaynak cihaz listesi (68 IBM fake backend) |
-| `GET /calibration/snapshot/{device_id}` | Cihazın kalibrasyon özeti (T1/T2, gate/readout error) — 24 saatlik tazelik penceresiyle önbelleklenir |
+| `GET /calibration/snapshot/{device_id}` | Cihazın kalibrasyon özeti (ortalama T1/T2, gate/readout error) |
 
 Henüz yok: ideal/baseline simülasyon (FR-07/08), ML tahmini (FR-09/10), metrikler
-ve rapor (FR-11/12), web arayüzü.
+ve rapor (FR-11/12), web arayüzü. Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
 
 ## Hızlı başlangıç (Profil 1 — Geliştirme)
 
@@ -44,6 +50,6 @@ docker compose -f infra/docker-compose.dev.yml up --build
 
 1. **Geliştirme** — tek makine, Docker Compose, açık kaynak fake backend.
 2. **Entegrasyon/Test** — ortak lab sunucusu, gerçek Postgres/Redis/MinIO.
-3. **Demo/Üretim Prototipi** — kontrollü sunucu, TLS/RBAC/secret aktif, (ileride) gerçek QuanT erişimi.
+3. **Demo/Üretim Prototipi** — kontrollü sunucu, TLS/RBAC/secret aktif.
 
 Ayrıntılı platform planı ve bağlantı diyagramı için proje sayfasına bakın (bkz. paylaşılan link).
