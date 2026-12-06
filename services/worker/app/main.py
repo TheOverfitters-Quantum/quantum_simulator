@@ -1,7 +1,7 @@
 """Worker — SS-04 (devre işleme), SS-06 (ideal/baseline sim), SS-07 (ML tahmin).
 
 Redis kuyruğundan job devralır (lease), uzun/asenkron işleri yürütür:
-ideal simülasyon, Qiskit Aer baseline, ML inference, QuanT run gönderimi,
+ideal simülasyon, Qiskit Aer baseline, ML inference,
 model eğitimi ve büyük rapor üretimi (HLD 3.7.1 asenkron sınıfı).
 """
 

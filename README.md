@@ -1,11 +1,11 @@
-# QuanT Dijital İkiz Platformu
+# Kuantum Simülatör Platformu (çalışma adı)
 
 Kalibrasyon tabanlı kuantum gürültü tahmini ve dijital ikiz platformu. Bir kuantum
 devresinin gürültülü cihazda nasıl davranacağını, ideal simülasyon ve Qiskit Aer
 baseline'ı ile karşılaştırmalı olarak makine öğrenmesiyle tahmin eder.
 
-Proje TOBB ETÜ QuanT 5-qubit bilgisayarı için başladı; güncel kapsamda esnek qubit
-sayısı ve Qiskit fake backend kalibrasyonlarıyla çalışır.
+Esnek qubit sayısıyla, Qiskit fake backend kalibrasyonları üzerinde çalışır; belirli
+bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 
 - Kapsam ve mimari kararlar: [docs/decisions.md](docs/decisions.md)
 - Yol haritası: [docs/roadmap.md](docs/roadmap.md)
@@ -18,7 +18,7 @@ sayısı ve Qiskit fake backend kalibrasyonlarıyla çalışır.
 | `apps/web` | Web arayüzü — SS-01 | Ali Kağan · Ahmet Yusuf |
 | `services/api` | API & oturum & güvenlik — SS-02, SS-03, SS-10, SS-11 | Ali Kağan · Ahmet Yusuf |
 | `services/worker` | Devre işleme, simülasyon, ML tahmini — SS-04, SS-06, SS-07 | Furkan · Ali Kağan / Ahmet Yusuf · Yunus Emre / Yunus Emre · Aytuğ |
-| `packages/quant_core` | Qiskit'e dokunan tüm kod: devre işleme, fake backend kalibrasyonu — SS-04, SS-05 | Aytuğ · Furkan |
+| `packages/quant_core` | Qiskit'e dokunan tüm kod: devre işleme, fake backend kalibrasyonu, benchmark havuzu, ideal/baseline/referans simülasyonu, seyrek dağılım ve metrikler — SS-04, SS-05, SS-06, SS-08, SS-09 | Aytuğ · Furkan |
 | `data/benchmark-circuits` | ≥50 devrelik sürümlü havuz | Furkan · Ali Kağan |
 | `infra` | Docker Compose, Nginx, ortam profilleri | tüm ekip |
 
@@ -32,8 +32,9 @@ sayısı ve Qiskit fake backend kalibrasyonlarıyla çalışır.
 | `GET /calibration/backends` | Kullanılabilir cihazlar ve qubit sayıları (68 IBM fake backend, 1–156 qubit) |
 | `GET /calibration/snapshot/{device_id}` | Cihazın kalibrasyon snapshot'ı: özet; `?include_details=true` ile qubit ve kapı bazlı değerler |
 
-Henüz yok: ideal/baseline simülasyon (FR-07/08), ML tahmini (FR-09/10), metrikler
-ve rapor (FR-11/12), web arayüzü. Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
+Henüz API'de yok: simülasyon uçları ve job kuyruğu, ML tahmini (FR-09/10), rapor
+(FR-12), web arayüzü. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
+seti üretici üzerinden kullanılıyor (aşağıda). Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
 
 ## Hızlı başlangıç (Profil 1 — Geliştirme)
 
@@ -48,12 +49,35 @@ docker compose -f infra/docker-compose.dev.yml up --build
 - `services/api/app` ve `packages/quant_core` volume mount + `--reload` ile canlı: kod
   değiştirince container'ı yeniden build etmene gerek yok (yeni bağımlılık eklenmediyse).
 
+## Veri seti üretimi (Faz 2)
+
+Benchmark havuzu × cihazlar × gizli kalibrasyon sapmaları için ideal, baseline ve
+sentetik referans dağılımları üretir (KD-04). Çıktı aynı ayarlarla bayt bayt aynıdır.
+
+```bash
+cd services/worker
+python -m app.dataset --out ../../data/datasets/v1 \
+  --devices fake_manila,fake_lima,fake_quito,fake_jakarta,fake_lagos \
+  --max-qubits 5 --instances 3 --drifts 2
+```
+
+| Dosya | İçerik |
+|---|---|
+| `circuits.jsonl` | QASM 3, aile, parametreler, mantıksal özellikler, ideal dağılım |
+| `calibrations.jsonl` | cihazların bildirilen kalibrasyonu |
+| `runs.jsonl.gz` | (devre, cihaz, drift) başına transpile bilgisi, baseline ve referans dağılımı, metrikler |
+| `drifts.jsonl` | gizli sapmalar — **ML girdisi değil**, yalnızca analiz |
+| `manifest.json` | kütüphane sürümleri, yapılandırma, cihaz checksum'ları, dosya sha256'ları |
+
+Dağılımlar seyrektir; bitstring'in en sağdaki karakteri klasik bit 0'dır (Qiskit ile aynı).
+
 ## Testler
 
 ```bash
 pip install -e "packages/quant_core[test]" -r services/api/requirements.txt httpx
 pytest packages/quant_core
 pytest services/api        # SQLite üzerinde, şema Alembic migration'larıyla kurulur
+pytest services/worker     # veri seti üretici
 ```
 
 Şema değişikliği yapınca: `cd services/api && alembic revision --autogenerate -m "..."`.

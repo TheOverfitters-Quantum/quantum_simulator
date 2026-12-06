@@ -15,3 +15,5 @@ jobs:
         run: pytest packages/quant_core
       - name: API testleri (SQLite + Alembic migration'ları)
         run: pytest services/api
+      - name: Worker testleri (veri seti üretici)
+        run: pytest services/worker

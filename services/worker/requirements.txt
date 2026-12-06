@@ -1,5 +1,4 @@
-# Qiskit ve fake backend'ler packages/quant_core üzerinden gelir (KD-03).
-qiskit-aer>=0.14
+# Qiskit, Aer ve fake backend'ler packages/quant_core üzerinden gelir (KD-03).
 scikit-learn>=1.4
 redis>=5.0
 sqlalchemy>=2.0

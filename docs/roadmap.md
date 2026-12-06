@@ -14,12 +14,19 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 
 ## Faz 2 — Veri üretim hattı
 
-- [ ] Benchmark devre üreticisi: kalibrasyon, Bell, GHZ, rastgele Clifford, düşük derinlikli parametrik, küçük algoritmalar; değişken qubit sayısı
-- [ ] İdeal ve baseline simülasyon (FR-07, FR-08) — worker'da, job kuyruğu ile (SS-10)
-- [ ] Sentetik referans üretici: kalibrasyon sapması + sürümlü seed (KD-04)
-- [ ] Seyrek dağılım formatı ve nesne deposu (NFR-07)
-- [ ] Metrikler: TVD, JSD, MAE, Weighted Jaccard + testleri (FR-11)
-- [ ] Sürümlü veri seti manifesti
+- [x] Benchmark devre üreticisi: basis, süperpozisyon, Bell, GHZ, rastgele Clifford, mirror, HEA, Bernstein–Vazirani, Grover; değişken qubit sayısı, deterministik, QASM 3
+- [x] İdeal ve baseline simülasyon (FR-07, FR-08) — `quant_core.simulation`
+- [x] Sentetik referans üretici: kalibrasyon sapması + asimetrik readout + türetilmiş seed'ler (KD-04)
+- [x] Seyrek dağılım formatı (NFR-07)
+- [x] Metrikler: TVD, JSD, MAE, Weighted Jaccard + testleri (FR-11)
+- [x] Sürümlü veri seti üretici ve manifest (`services/worker/app/dataset.py`), bayt bayt tekrar üretilebilir
+
+### Faz 2b — Platforma bağlama
+
+- [ ] Simülasyonun worker'da job kuyruğu ile çalışması (SS-10, Redis)
+- [ ] Dağılımların nesne deposunda saklanması (MinIO/S3) ve veritabanında referansı
+- [ ] API uçları: ideal/baseline simülasyon başlat, sonuç ve metrikleri getir
+- [ ] Büyük cihazlarda (127/156 qubit) gürültü modeli üretim süresinin ölçülmesi
 
 ## Faz 3 — ML
 

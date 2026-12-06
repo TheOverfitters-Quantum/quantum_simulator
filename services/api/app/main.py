@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from app.routers import calibration, circuits
 
 app = FastAPI(
-    title="QuanT Dijital İkiz API",
+    title="Kuantum Simülatör Platformu API",
     version="0.2.0",
     description="Devre girişi, doğrulama, kalibrasyon bağlamı ve tahmin orkestrasyonu.",
 )

@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 DATABASE_URL = os.environ.get(
-    "DATABASE_URL", "postgresql://quant:quant@postgres:5432/quant"
+    "DATABASE_URL", "postgresql://app:app@postgres:5432/app"
 )
 
 # PostgreSQL'de JSONB, diğer veritabanlarında (testlerde SQLite) düz JSON.

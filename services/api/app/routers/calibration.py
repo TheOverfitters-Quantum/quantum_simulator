@@ -1,7 +1,7 @@
 """SS-05 Kalibrasyon — fake backend kaynağı (KD-02).
 
 Veri, emekli IBM cihazlarının gerçek kalibrasyon kayıtlarıdır. ``source`` alanı her
-zaman "open-source-fake-backend" olarak döner; gerçek QuanT verisiymiş gibi
+zaman "open-source-fake-backend" olarak döner; canlı cihaz verisiymiş gibi
 gösterilmez (HLD 3.8.4 güvenli bozunma).
 
 Snapshot'lar append-only'dir: aynı cihazın aynı kalibrasyonu bir kez yazılır.

@@ -4,7 +4,7 @@ Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, 
 PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
 maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
 
-Son güncelleme: 2026-12-07 (Faz 1)
+Son güncelleme: 2026-12-07 (Faz 2)
 
 ---
 
@@ -13,8 +13,8 @@ Son güncelleme: 2026-12-07 (Faz 1)
 **Karar:** Qubit sınırı, analiz için seçilen backend'in qubit sayısı ve coupling-map'i
 ile belirlenir. Ayrıca simülasyon maliyeti için yapılandırılabilir bir tavan bulunur.
 
-**Gerekçe:** Gerçek QuanT erişimi yok (bkz. KD-02); sabit beşli sınırın teknik bir
-dayanağı kalmadı. Esnek qubit sayısı, belgelerde "ileride" denilen 20-qubit
+**Gerekçe:** Proje belirli bir fiziksel cihaza bağlı değil (KD-07); sabit beşli
+sınırın teknik bir dayanağı kalmadı. Esnek qubit sayısı, belgelerde "ileride" denilen 20-qubit
 genişlemesini (NFR-07) bugünden gerçek bir gereksinim yapar.
 
 **Sonuç:** Devre, seçilen backend'e sığmıyorsa veya coupling-map üzerinde
@@ -26,7 +26,7 @@ reddedilmez; `simulation_risk` notu döner ve gürültülü simülasyon asenkron
 **Karar:** Kalibrasyon verisi `qiskit_ibm_runtime.fake_provider` içindeki, emekli IBM
 cihazlarından alınmış gerçek kalibrasyon anlık görüntülerinden gelir.
 
-**Gerekçe:** QuanT donanımına proje süresince erişim yok. Fake backend verileri
+**Gerekçe:** Proje fiziksel bir cihazla çalışmıyor (KD-07). Fake backend verileri
 uydurma değil, gerçek cihaz ölçümleridir; ~60+ farklı cihaz, cihazlar arası
 genelleme testi için çeşitlilik sağlar.
 
@@ -35,8 +35,8 @@ genelleme testi için çeşitlilik sağlar.
 - `calibrated_at`, backend'in kendi kalibrasyon tarihidir; kayıt anı değildir.
 - Kalibrasyon verisi statik olduğundan "24 saat güncellik" kuralı (NFR-09) bu fazda
   anlamını yitirir; alan şemada kalır, ileride canlı kaynak için kullanılır.
-- `source` alanı her zaman verinin kaynağını gösterir; fake backend verisi gerçek
-  QuanT verisiymiş gibi sunulmaz.
+- `source` alanı her zaman verinin kaynağını gösterir; fake backend verisi canlı
+  cihaz verisiymiş gibi sunulmaz.
 
 ## KD-03 — Fizik yalnızca Qiskit'te
 
@@ -60,10 +60,29 @@ değişir.
 | | Kalibrasyon | Kullanan |
 |---|---|---|
 | **Baseline** | Backend'in **bildirdiği** kalibrasyon → `NoiseModel.from_backend` | Belgelerdeki Qiskit Aer baseline |
-| **Referans** | Aynı kalibrasyonun **gizli, rastgele kaydırılmış** hâli (ör. bazı qubitlerde readout ±%30, bazı kuplörlerde gate error ×2) | ML'in tahmin etmeye çalıştığı "gerçek cihaz" |
+| **Referans** | Aynı kalibrasyonun **gizli, rastgele kaydırılmış** hâli + **asimetrik readout** | ML'in tahmin etmeye çalıştığı "gerçek cihaz" |
 
 ML modeli yalnızca bildirilen kalibrasyonu ve devre yapısını görür; referansın
 gizli sapmalarını görmez.
+
+Referansı baseline'dan ayıran iki şey (uygulama: `quant_core/simulation.py`):
+
+1. **Kalibrasyon sapması** (`DriftSpec`, varsayılanlar): qubitlerin %30'unda readout
+   hatası ×0.5–3, %20'sinde tek-qubit kapı hatası ×0.7–3, kuplörlerin %30'unda
+   iki-qubit kapı hatası ×0.7–3 (iki yön aynı çarpan), qubitlerin %30'unda T1/T2
+   ×0.5–1 (T2 ≤ 2·T1 korunur). Çarpanlar log-uniform; hatalar 0.5'te kırpılır.
+2. **Asimetrik readout:** baseline readout hatasını simetrik varsayar; referans fake
+   backend'in ayrı ayrı bildirdiği `prob_meas1_prep0` / `prob_meas0_prep1`
+   değerlerini kullanır (gerçek cihazlarda 1→0 hatası genelde daha büyüktür).
+
+Seed'ler (drift, baseline örnekleme, referans örnekleme) `(seed, devre, cihaz, drift)`
+üzerinden sha256 ile türetilir; aynı yapılandırma → aynı veri seti.
+
+**Ölçülen etki (fake_manila, ≤4 qubit, 4096 shot):** aynı modelin iki farklı seed'le
+koşulması arasında ortalama TVD ≈ 0.015 (atış gürültüsü tabanı); baseline ile referans
+arasında ≈ 0.04. Sinyal tabanın ~2.5 katı; ML hedefi gürültülü olduğu için Faz 3'te
+shot sayısının artırılması veya referansın kesin (density matrix) hesaplanması
+değerlendirilecek.
 
 **Gerekçe:** Gerçek cihazlarda bildirilen kalibrasyon ile cihazın o anki davranışı
 arasında fark vardır; ML'in öğreneceği şey bu farktır (sim-to-real / domain
@@ -74,7 +93,6 @@ ile referans farklı olduğu için "baseline'a göre %10 iyileşme" kriteri anla
 - Referans her yerde **"sentetik referans"** olarak etiketlenir; "gerçek donanım
   sonucu" olarak sunulmaz (Spesifikasyon 3.5, dürüst raporlama).
 - Sapma parametreleri ve seed'ler sürümlenir (NFR-10 tekrar üretilebilirlik).
-- Opsiyonel: IBM open plan ile gerçek cihazda küçük bir doğrulama seti.
 
 ## KD-05 — ML problem formülasyonu
 
@@ -108,6 +126,18 @@ havuzu ve karşılaştırma ekranı zaten yapılacağı için ek maliyeti düş�
 tamamlanmadan başlanmaz.
 
 ---
+
+
+## KD-07 — Fiziksel cihaz kapsam dışı; QuanT adı kaldırıldı
+
+**Karar:** Proje QuanT kuantum bilgisayarı ya da başka bir fiziksel cihazla
+çalışmaz: cihaz adaptörü, donanımda çalıştırma (run gönderimi) ve donanım ağına
+dair kurallar kapsamdan çıkarıldı. "QuanT" adı projeden kaldırıldı; yeni ad sonra
+belirlenecek, o zamana kadar çalışma adı **"Kuantum Simülatör Platformu"**.
+
+**Sonuç:** Tüm kalibrasyon Qiskit fake backend'lerinden (KD-02), tüm "gerçek cihaz"
+çıktıları sentetik referanstan (KD-04) gelir. Python paketi (`quant_core`) ad
+belirlenince yeniden adlandırılacak.
 
 ## Gereksinimlere etkisi
 

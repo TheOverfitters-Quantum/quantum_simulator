@@ -1,0 +1,251 @@
+"""Sürümlü veri seti üretici (Faz 2, KD-04, NFR-10).
+
+Benchmark havuzu × cihazlar × drift örnekleri için ideal, baseline ve sentetik
+referans dağılımlarını üretir ve bir klasöre yazar:
+
+| Dosya | İçerik | ML girdisi mi? |
+|---|---|---|
+| ``circuits.jsonl`` | devre QASM'ı, aile, parametreler, mantıksal özellikler, ideal dağılım | evet |
+| ``calibrations.jsonl`` | cihazların *bildirilen* kalibrasyonu (qubit + kapı) | evet |
+| ``runs.jsonl.gz`` | (devre, cihaz, drift) başına transpile bilgisi, baseline ve referans dağılımı, metrikler | evet (referans = hedef) |
+| ``drifts.jsonl`` | gizli kalibrasyon sapmaları | **hayır** — yalnızca analiz |
+| ``manifest.json`` | sürümler, yapılandırma, cihaz checksum'ları, dosya sha256'ları | — |
+
+Aynı yapılandırma + aynı kütüphane sürümleri → bayt bayt aynı dosyalar.
+
+Örnek::
+
+    python -m app.dataset --out data/v1 --devices fake_manila,fake_lima --max-qubits 5
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import gzip
+import hashlib
+import io
+import json
+import sys
+import time
+from importlib import metadata
+from pathlib import Path
+
+from quant_core import benchmarks, metrics, simulation
+from quant_core.calibration import get_backend, get_snapshot
+from quant_core.circuits import CircuitError, extract_features, transpile_for_device
+from quant_core.distributions import FORMAT_VERSION as DISTRIBUTION_FORMAT_VERSION
+
+DATASET_FORMAT_VERSION = "1"
+DEFAULT_DEVICES = ["fake_manila", "fake_lima", "fake_quito", "fake_jakarta", "fake_lagos"]
+
+
+@dataclasses.dataclass(frozen=True)
+class DatasetConfig:
+    devices: tuple[str, ...] = tuple(DEFAULT_DEVICES)
+    max_qubits: int = 5
+    instances: int = 3
+    drifts_per_device: int = 2
+    shots: int = simulation.DEFAULT_SHOTS
+    seed: int = 0
+    families: tuple[str, ...] | None = None
+    drift_spec: simulation.DriftSpec = simulation.DriftSpec()
+
+
+def _dumps(obj) -> str:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _versions() -> dict[str, str]:
+    out = {}
+    for pkg in ["quant-core", "qiskit", "qiskit-aer", "qiskit-ibm-runtime"]:
+        try:
+            out[pkg] = metadata.version(pkg)
+        except metadata.PackageNotFoundError:
+            out[pkg] = "unknown"
+    return out
+
+
+class _JsonlWriter:
+    """Satır sayan JSONL yazıcı; ``.gz`` uzantısında deterministik gzip (mtime=0)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.rows = 0
+        raw = path.open("wb")
+        if path.suffix == ".gz":
+            self._raw = raw
+            gz = gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
+            self._fh = io.TextIOWrapper(gz, encoding="utf-8", newline="\n")
+        else:
+            self._raw = None
+            self._fh = io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
+
+    def write(self, obj) -> None:
+        self._fh.write(_dumps(obj) + "\n")
+        self.rows += 1
+
+    def close(self) -> None:
+        self._fh.close()
+        if self._raw is not None:
+            self._raw.close()
+
+
+def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+
+    suite = benchmarks.generate_suite(
+        config.max_qubits,
+        instances=config.instances,
+        seed=config.seed,
+        families=list(config.families) if config.families else None,
+    )
+    log(f"{len(suite)} benchmark devresi, {len(config.devices)} cihaz, cihaz başına {config.drifts_per_device} drift")
+
+    writers = {
+        name: _JsonlWriter(out_dir / name)
+        for name in ["circuits.jsonl", "calibrations.jsonl", "drifts.jsonl", "runs.jsonl.gz"]
+    }
+    devices_info: dict[str, dict] = {}
+    skipped: list[dict] = []
+    try:
+        circuits = {}
+        for bench in suite:
+            qc = bench.circuit
+            ideal = simulation.ideal_distribution(qc)
+            circuits[bench.name] = (bench, qc, ideal)
+            writers["circuits.jsonl"].write(
+                {
+                    "circuit_id": bench.name,
+                    "family": bench.family,
+                    "num_qubits": bench.num_qubits,
+                    "instance": bench.instance,
+                    "seed": bench.seed,
+                    "params": bench.params,
+                    "qasm": bench.qasm,
+                    "features": dataclasses.asdict(extract_features(qc)),
+                    "ideal": ideal.to_dict(),
+                }
+            )
+
+        for device_id in config.devices:
+            backend = get_backend(device_id)
+            snap = get_snapshot(device_id)
+            devices_info[device_id] = {
+                "num_qubits": snap.num_qubits,
+                "calibrated_at": snap.calibrated_at,
+                "checksum": snap.checksum,
+            }
+            calib = dataclasses.asdict(snap)
+            calib["checksum"] = snap.checksum
+            writers["calibrations.jsonl"].write(calib)
+
+            drifts = [
+                simulation.sample_drift(device_id, d, config.drift_spec)
+                for d in range(config.drifts_per_device)
+            ]
+            for drift in drifts:
+                writers["drifts.jsonl"].write(drift.to_dict())
+
+            baseline_nm = simulation.baseline_noise_model(device_id)
+            device_started = time.monotonic()
+            for name, (bench, qc, ideal) in circuits.items():
+                if bench.num_qubits > snap.num_qubits:
+                    skipped.append({"circuit_id": name, "device_id": device_id, "reason": "capacity"})
+                    continue
+                try:
+                    tr = transpile_for_device(qc, backend)
+                except CircuitError as exc:
+                    skipped.append({"circuit_id": name, "device_id": device_id, "reason": exc.code})
+                    continue
+
+                base_seed = simulation.derive_seed("baseline", config.seed, name, device_id)
+                baseline = simulation.run_noisy(tr.circuit, baseline_nm, qc.num_clbits, config.shots, base_seed)
+                transpile_info = {
+                    k: v for k, v in dataclasses.asdict(tr).items() if k != "circuit"
+                }
+                for drift in drifts:
+                    ref_seed = simulation.derive_seed("reference", config.seed, name, drift.drift_id)
+                    reference = simulation.run_noisy(
+                        tr.circuit, simulation.reference_noise_model(drift), qc.num_clbits, config.shots, ref_seed
+                    )
+                    writers["runs.jsonl.gz"].write(
+                        {
+                            "run_id": f"{name}@{drift.drift_id}",
+                            "circuit_id": name,
+                            "device_id": device_id,
+                            "calibration_checksum": snap.checksum,
+                            "drift_id": drift.drift_id,
+                            "transpile": transpile_info,
+                            "shots": config.shots,
+                            "seeds": {"baseline": base_seed, "reference": ref_seed},
+                            "baseline": baseline.to_dict(),
+                            "reference": reference.to_dict(),
+                            "metrics": {
+                                "ideal_vs_baseline": metrics.compare(ideal, baseline),
+                                "ideal_vs_reference": metrics.compare(ideal, reference),
+                                "baseline_vs_reference": metrics.compare(baseline, reference),
+                            },
+                        }
+                    )
+            log(f"  {device_id}: {time.monotonic() - device_started:.1f} s")
+    finally:
+        for w in writers.values():
+            w.close()
+
+    config_dict = dataclasses.asdict(config)
+    manifest = {
+        "dataset_format_version": DATASET_FORMAT_VERSION,
+        "distribution_format_version": DISTRIBUTION_FORMAT_VERSION,
+        "versions": _versions(),
+        "config": config_dict,
+        "devices": devices_info,
+        "skipped": skipped,
+        "files": {
+            name: {"rows": w.rows, "sha256": _sha256(w.path)} for name, w in sorted(writers.items())
+        },
+        "hidden_files": ["drifts.jsonl"],  # ML eğitiminde kullanılmaz
+    }
+    (out_dir / "manifest.json").write_text(_dumps(manifest) + "\n", encoding="utf-8")
+    log(f"Bitti: {writers['runs.jsonl.gz'].rows} run, {time.monotonic() - started:.1f} s → {out_dir}")
+    return manifest
+
+
+def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
+    p = argparse.ArgumentParser(description="Sentetik referans veri seti üretici")
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--devices", default=",".join(DEFAULT_DEVICES), help="virgülle ayrılmış fake backend adları")
+    p.add_argument("--max-qubits", type=int, default=5)
+    p.add_argument("--instances", type=int, default=3)
+    p.add_argument("--drifts", type=int, default=2, help="cihaz başına drift örneği")
+    p.add_argument("--shots", type=int, default=simulation.DEFAULT_SHOTS)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--families", default=None, help="virgülle ayrılmış aile adları (varsayılan: hepsi)")
+    a = p.parse_args(argv)
+    config = DatasetConfig(
+        devices=tuple(d.strip() for d in a.devices.split(",") if d.strip()),
+        max_qubits=a.max_qubits,
+        instances=a.instances,
+        drifts_per_device=a.drifts,
+        shots=a.shots,
+        seed=a.seed,
+        families=tuple(a.families.split(",")) if a.families else None,
+    )
+    return config, a.out
+
+
+def main(argv: list[str] | None = None) -> None:
+    config, out = _parse_args(sys.argv[1:] if argv is None else argv)
+    build_dataset(config, out)
+
+
+if __name__ == "__main__":
+    main()
