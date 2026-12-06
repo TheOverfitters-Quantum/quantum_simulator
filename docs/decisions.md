@@ -4,7 +4,7 @@ Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, 
 PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
 maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
 
-Son güncelleme: 2026-12-07
+Son güncelleme: 2026-12-07 (Faz 1)
 
 ---
 
@@ -32,7 +32,7 @@ genelleme testi için çeşitlilik sağlar.
 
 **Sonuç:**
 - Kalibrasyon **qubit ve kuplör bazında** saklanır (cihaz ortalaması yetmez).
-- `captured_at`, backend'in kendi kalibrasyon tarihidir; kayıt anı değildir.
+- `calibrated_at`, backend'in kendi kalibrasyon tarihidir; kayıt anı değildir.
 - Kalibrasyon verisi statik olduğundan "24 saat güncellik" kuralı (NFR-09) bu fazda
   anlamını yitirir; alan şemada kalır, ileride canlı kaynak için kullanılır.
 - `source` alanı her zaman verinin kaynağını gösterir; fake backend verisi gerçek
@@ -47,9 +47,11 @@ bırakılır. Projede yeni bir fiziksel gürültü modeli yazılmaz. Braket ekle
 ve sistem tarafındadır. Tek SDK bakım yükünü azaltır. OpenQASM 3.0 birincil giriş
 formatı olduğu için giriş zaten SDK'dan bağımsızdır (Braket de OpenQASM 3 kabul eder).
 
-**Sonuç:** Fizik bilgisi gerektiren kod yalnızca kalibrasyon ve simülasyon
-adaptörlerinde (SS-05, SS-06) bulunur. Diğer modüller kuantum kütüphanesini
-doğrudan çağırmaz. Başka bir SDK gerekirse yalnızca yeni adaptör yazılır.
+**Sonuç:** Qiskit'e dokunan tüm kod tek bir pakette, `packages/quant_core`'dadır
+(devre işleme SS-04, kalibrasyon SS-05, ileride simülasyon SS-06). API ve worker
+kuantum kütüphanesini doğrudan import etmez, bu paketi kullanır; böylece eğitimde ve
+tahminde özellikler aynı kodla hesaplanır. Başka bir SDK gerekirse yalnızca bu paket
+değişir.
 
 ## KD-04 — Ground truth: kontrollü kalibrasyon sapmasıyla referans
 

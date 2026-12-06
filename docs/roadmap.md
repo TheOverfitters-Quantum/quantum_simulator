@@ -4,12 +4,13 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 
 ## Faz 1 — Temeli düzelt
 
-- [ ] Kalibrasyon şeması qubit ve kuplör bazlı; `captured_at` = backend kalibrasyon tarihi (KD-02)
-- [ ] FR-03: backend'e bağlı qubit sınırı, transpile ve fiziksel eşleme (KD-01)
-- [ ] FR-04: tek-qubit / iki-qubit / CX sayısı, transpile sonrası derinlik; iki-qubit sayım hatasının düzeltilmesi
-- [ ] Kalibrasyon adaptörünün düzgün bir Python paketi olması (`sys.path` hilesinin kaldırılması)
-- [ ] Alembic migration'ları
-- [ ] Birim testleri ve CI'da çalıştırılması
+- [x] Kalibrasyon şeması qubit ve kuplör bazlı; `calibrated_at` = backend kalibrasyon tarihi (KD-02)
+- [x] FR-03: backend'e bağlı qubit sınırı, transpile ve fiziksel eşleme (KD-01)
+- [x] FR-04: tek-qubit / iki-qubit / CX sayısı, transpile sonrası derinlik; iki-qubit sayım hatasının düzeltilmesi
+- [x] Kalibrasyon adaptörünün düzgün bir Python paketi olması (`sys.path` hilesinin kaldırılması)
+- [x] Alembic migration'ları
+- [x] Birim testleri ve CI'da çalıştırılması
+- [ ] Docker Compose ile uçtan uca deneme (PostgreSQL üzerinde migration)
 
 ## Faz 2 — Veri üretim hattı
 

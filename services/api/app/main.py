@@ -2,17 +2,18 @@
 
 Bu modül, HLD 3.3 (SS-02) sözleşmesindeki senkron hızlı yolu barındırır:
 devre doğrulama, özellik çıkarımı ve yayımlanmış model tahmini.
-Uzun işler (QPU run, eğitim, büyük rapor) buradan job kuyruğuna devredilir,
+Uzun işler (simülasyon, eğitim, büyük rapor) job kuyruğuna devredilir,
 gerçek çalışma services/worker içinde yapılır.
+
+Şema, uygulama açılmadan önce ``alembic upgrade head`` ile kurulur (HLD 3.8.1).
 """
 from fastapi import FastAPI
 
-from app.db import Base, engine
 from app.routers import calibration, circuits
 
 app = FastAPI(
     title="QuanT Dijital İkiz API",
-    version="0.1.0",
+    version="0.2.0",
     description="Devre girişi, doğrulama, kalibrasyon bağlamı ve tahmin orkestrasyonu.",
 )
 
@@ -32,13 +33,7 @@ def readiness() -> dict:
     return {"status": "not_implemented"}
 
 
-@app.on_event("startup")
-def on_startup() -> None:
-    """MVP şema kurulumu — bkz. app/db.py başlığındaki Alembic notu."""
-    Base.metadata.create_all(bind=engine)
-
-
-app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-01..FR-04)
-app.include_router(calibration.router)  # SS-05 — açık kaynak kalibrasyon (fake backend)
+app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-01..FR-05)
+app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
 # TODO(SS-06/07): app.include_router(predictions.router) — simülasyon & ML tahmini
 # TODO(SS-09): app.include_router(reports.router)        — metrik & rapor

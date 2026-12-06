@@ -1,16 +1,28 @@
-"""HLD 3.5.3 kavramsal şema — Analiz Raporu 4.3'teki alan modelinin
-(KuantumDevresi, DevreÖzellikleri, KalibrasyonAnlıkGörüntüsü, AnalizOturumu)
-ilk PostgreSQL karşılığı. Yalnızca bugüne kadar yazdığımız kadarını kapsar;
-SimülasyonÇalıştırması / GürültüTahmini / ModelSürümü sonraki fazda eklenecek.
+"""HLD 3.5.3 kavramsal şemanın PostgreSQL karşılığı (Faz 1 kapsamı).
+
+Analiz Raporu 4.3 alan modeli: KuantumDevresi, DevreÖzellikleri,
+KalibrasyonAnlıkGörüntüsü, AnalizOturumu. SimülasyonÇalıştırması, GürültüTahmini
+ve ModelSürümü Faz 2–3'te eklenecek.
+
+Şema değişikliği = yeni Alembic migration'ı (services/api/alembic).
 """
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.orm import relationship
 
-from app.db import Base
+from app.db import Base, JSONType
 
 
 def _uuid() -> str:
@@ -21,75 +33,154 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+def _id_column():
+    return Column(Uuid(as_uuid=False), primary_key=True, default=_uuid)
+
+
 class Circuit(Base):
     """KuantumDevresi. circuit_hash: FR-01 kabul kriteri — aynı devre → aynı hash."""
 
     __tablename__ = "circuits"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
-    circuit_hash = Column(String, unique=True, nullable=False, index=True)
-    qasm_text = Column(String, nullable=False)
+    id = _id_column()
+    circuit_hash = Column(String(64), unique=True, nullable=False, index=True)
+    qasm_text = Column(Text, nullable=False)
     num_qubits = Column(Integer, nullable=False)
     num_clbits = Column(Integer, nullable=False)
-    created_at = Column(DateTime(timezone=True), default=_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
 
     features = relationship("CircuitFeature", back_populates="circuit", uselist=False)
 
 
 class CircuitFeature(Base):
-    """DevreÖzellikleri (FR-04)."""
+    """DevreÖzellikleri (FR-04) — mantıksal devre, cihazdan bağımsız."""
 
     __tablename__ = "circuit_features"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    id = _id_column()
     circuit_id = Column(
-        UUID(as_uuid=False), ForeignKey("circuits.id"), nullable=False, unique=True
+        Uuid(as_uuid=False), ForeignKey("circuits.id"), nullable=False, unique=True
     )
     depth = Column(Integer, nullable=False)
     gate_count_total = Column(Integer, nullable=False)
-    gate_count_two_qubit = Column(Integer, nullable=False)
+    single_qubit_gate_count = Column(Integer, nullable=False)
+    two_qubit_gate_count = Column(Integer, nullable=False)
+    multi_qubit_gate_count = Column(Integer, nullable=False)
+    cx_count = Column(Integer, nullable=False)
     measurement_count = Column(Integer, nullable=False)
-    simulation_risk = Column(String, nullable=False)
 
     circuit = relationship("Circuit", back_populates="features")
 
 
 class CalibrationSnapshot(Base):
-    """KalibrasyonAnlıkGörüntüsü — açık kaynak fake-backend modu (2026-09 kararı).
+    """KalibrasyonAnlıkGörüntüsü — append-only (HLD 3.5.4).
 
-    Append-only (HLD 3.5.4): mevcut satır güncellenmez, güncellik eşiği
-    aşıldığında yeni satır eklenir (bkz. calibration.py get_or_create).
+    Aynı cihazın aynı kalibrasyonu (device_id + checksum) ikinci kez yazılmaz.
+    calibrated_at cihazın kalibrasyon tarihidir; fetched_at verinin okunduğu an.
     """
 
     __tablename__ = "calibration_snapshots"
+    __table_args__ = (UniqueConstraint("device_id", "checksum"),)
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    id = _id_column()
     device_id = Column(String, nullable=False, index=True)
     source = Column(String, nullable=False)
     num_qubits = Column(Integer, nullable=False)
-    captured_at = Column(DateTime(timezone=True), nullable=False)
-    avg_t1_us = Column(Float, nullable=True)
-    avg_t2_us = Column(Float, nullable=True)
-    avg_gate_error = Column(Float, nullable=True)
-    avg_readout_error = Column(Float, nullable=True)
-    coupling_map_edges = Column(Integer, nullable=False)
+    calibrated_at = Column(DateTime(timezone=True), nullable=True)
+    fetched_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    checksum = Column(String(64), nullable=False)
+    basis_gates = Column(JSONType, nullable=False)
+    coupling_map = Column(JSONType, nullable=False)
+
+    qubits = relationship(
+        "QubitCalibration", order_by="QubitCalibration.qubit", cascade="all, delete-orphan"
+    )
+    gates = relationship("GateCalibration", cascade="all, delete-orphan")
+
+
+class QubitCalibration(Base):
+    """Qubit bazlı kalibrasyon. Eksik değer NULL'dır, uydurulmaz (A-02)."""
+
+    __tablename__ = "qubit_calibrations"
+    __table_args__ = (UniqueConstraint("snapshot_id", "qubit"),)
+
+    id = _id_column()
+    snapshot_id = Column(
+        Uuid(as_uuid=False), ForeignKey("calibration_snapshots.id"), nullable=False, index=True
+    )
+    qubit = Column(Integer, nullable=False)
+    t1_us = Column(Float)
+    t2_us = Column(Float)
+    frequency_ghz = Column(Float)
+    readout_error = Column(Float)
+    prob_meas0_prep1 = Column(Float)
+    prob_meas1_prep0 = Column(Float)
+    readout_length_ns = Column(Float)
+
+
+class GateCalibration(Base):
+    """Kapı ve kuplör bazlı kalibrasyon; qubits sıralı listedir (ör. [0, 1])."""
+
+    __tablename__ = "gate_calibrations"
+
+    id = _id_column()
+    snapshot_id = Column(
+        Uuid(as_uuid=False), ForeignKey("calibration_snapshots.id"), nullable=False, index=True
+    )
+    gate = Column(String, nullable=False)
+    qubits = Column(JSONType, nullable=False)
+    error = Column(Float)
+    duration_ns = Column(Float)
+
+
+class CircuitTranspilation(Base):
+    """Devrenin belirli bir cihaz kalibrasyonuna transpile edilmiş hâli (FR-04, FR-05).
+
+    Aynı devre + aynı snapshot + aynı transpiler ayarı → tek kayıt.
+    """
+
+    __tablename__ = "circuit_transpilations"
+    __table_args__ = (
+        UniqueConstraint(
+            "circuit_id", "calibration_snapshot_id", "optimization_level", "seed_transpiler"
+        ),
+    )
+
+    id = _id_column()
+    circuit_id = Column(Uuid(as_uuid=False), ForeignKey("circuits.id"), nullable=False)
+    calibration_snapshot_id = Column(
+        Uuid(as_uuid=False), ForeignKey("calibration_snapshots.id"), nullable=False
+    )
+    optimization_level = Column(Integer, nullable=False)
+    seed_transpiler = Column(Integer, nullable=False)
+    depth = Column(Integer, nullable=False)
+    gate_count_total = Column(Integer, nullable=False)
+    two_qubit_gate_count = Column(Integer, nullable=False)
+    initial_layout = Column(JSONType, nullable=False)
+    final_layout = Column(JSONType, nullable=False)
+    active_qubits = Column(JSONType, nullable=False)
 
 
 class AnalysisSession(Base):
-    """AnalizOturumu — devre + snapshot + (ileride model) bağlamının merkezi.
+    """AnalizOturumu — devre + cihaz kalibrasyonu + (ileride) model bağlamı.
 
-    Analiz Raporu 4.3: "bir analiz oturumu tam olarak bir devreyi analiz eder".
+    Analiz Raporu 4.3: bir analiz oturumu tam olarak bir devreyi analiz eder.
     """
 
     __tablename__ = "analysis_sessions"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
-    circuit_id = Column(UUID(as_uuid=False), ForeignKey("circuits.id"), nullable=False)
+    id = _id_column()
+    circuit_id = Column(Uuid(as_uuid=False), ForeignKey("circuits.id"), nullable=False)
+    device_id = Column(String, nullable=False)
     calibration_snapshot_id = Column(
-        UUID(as_uuid=False), ForeignKey("calibration_snapshots.id"), nullable=True
+        Uuid(as_uuid=False), ForeignKey("calibration_snapshots.id"), nullable=False
+    )
+    transpilation_id = Column(
+        Uuid(as_uuid=False), ForeignKey("circuit_transpilations.id"), nullable=False
     )
     status = Column(String, nullable=False, default="validated")
-    created_at = Column(DateTime(timezone=True), default=_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
 
     circuit = relationship("Circuit")
     calibration_snapshot = relationship("CalibrationSnapshot")
+    transpilation = relationship("CircuitTranspilation")
