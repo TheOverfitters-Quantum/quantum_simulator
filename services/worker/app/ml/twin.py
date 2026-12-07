@@ -18,6 +18,11 @@ Parametreler bildirilen kalibrasyondan log-doğrusal modellerle gelir:
 ile referans arasındaki ortalama TVD en aza indirilerek bulunur (türev gerektirmeyen
 Powell yöntemi). Yeni cihazda yalnızca onun bildirilen kalibrasyonu kullanılır.
 
+Optional saturation (``saturation=True``): real coherent errors cannot grow without
+bound, so each law gets a learnable soft cap, ``θ = cap · tanh(raw / cap)`` with
+``cap = exp(s)`` (likewise for φ). This is a generic saturation, not the reference's
+hard ``min``; with a large cap it reduces to the plain law.
+
 Bu ailenin, sentetik referansı üreten süreçle aynı biçimde olduğu bilinmektedir
 (iyi tanımlanmış model). Öğrenilen ağırlıkların gizli yasayı (θ ∝ √hata, φ ∝ 1/|Δf|)
 bulup bulmadığı raporlanır; yanlış tanımlanmış aileye dayanıklılık ayrıca test edilir.
@@ -106,6 +111,9 @@ class LearnedTwin:
     max_pairs: int = 1200          # optimizasyonda kullanılan (devre, cihaz) çifti
     max_evals: int = 600
     asymmetric_readout: bool = True
+    saturation: bool = False
+    cap_evals: int = 60            # saturation: stage 2, caps only
+    polish_evals: int = 100        # saturation: stage 3, all parameters
     history: list = field(default_factory=list)
 
     # --- yardımcılar --------------------------------------------------------
@@ -137,16 +145,27 @@ class LearnedTwin:
         return self._dev[d]
 
     def _unpack(self, params: np.ndarray):
-        nw = len(EDGE_FEATURES)
-        return params[:nw], params[nw:]
+        """-> (w, v, log θ cap, log φ cap); caps are None without saturation."""
+        nw, nv = len(EDGE_FEATURES), len(PAIR_FEATURES)
+        w, v = params[:nw], params[nw:nw + nv]
+        if self.saturation:
+            return w, v, params[nw + nv], params[nw + nv + 1]
+        return w, v, None, None
 
-    def _realization(self, dev: _DeviceData, w: np.ndarray, v: np.ndarray):
+    @staticmethod
+    def _law(raw: np.ndarray, hard_max: float, log_cap) -> np.ndarray:
+        if log_cap is None:
+            return np.minimum(hard_max, raw)
+        cap = min(hard_max, float(np.exp(np.clip(log_cap, -10, 5))))
+        return cap * np.tanh(raw / cap)
+
+    def _realization(self, dev: _DeviceData, w: np.ndarray, v: np.ndarray, cap_t=None, cap_p=None):
         from quant_core import simulation as S
 
         ex = (dev.edge_x - self.x_center_e) if len(dev.edges) else dev.edge_x
         px = (dev.pair_x - self.x_center_p) if len(dev.pairs) else dev.pair_x
-        theta = np.minimum(THETA_MAX, np.exp(np.clip(ex @ w, -20, 5))) if len(dev.edges) else []
-        phi = np.minimum(PHI_MAX, np.exp(np.clip(px @ v, -20, 5))) if len(dev.pairs) else []
+        theta = self._law(np.exp(np.clip(ex @ w, -20, 5)), THETA_MAX, cap_t) if len(dev.edges) else []
+        phi = self._law(np.exp(np.clip(px @ v, -20, 5)), PHI_MAX, cap_p) if len(dev.pairs) else []
         return S.SystematicRealization(
             device_id=dev.device_id,
             spec=S.SystematicSpec(),
@@ -158,10 +177,10 @@ class LearnedTwin:
         """groups: device_id → devre listesi. Döner: (devre, cihaz) → kesin dağılım."""
         from quant_core import simulation as S
 
-        w, v = self._unpack(params)
+        w, v, cap_t, cap_p = self._unpack(params)
         out = {}
         for device_id, circuit_ids in groups.items():
-            real = self._realization(self._dev[device_id], w, v)
+            real = self._realization(self._dev[device_id], w, v, cap_t, cap_p)
             circuits = [S.inject_systematic(self._transpiled(c, device_id), real) for c in circuit_ids]
             dists = S.exact_noisy_distributions(
                 circuits, device_id, self._noise_model(device_id), self.asymmetric_readout
@@ -203,9 +222,25 @@ class LearnedTwin:
         x0 = np.zeros(len(EDGE_FEATURES) + len(PAIR_FEATURES))
         x0[0] = math.log(0.05)                       # tipik θ
         x0[len(EDGE_FEATURES)] = math.log(0.01)      # tipik φ
-        res = minimize(objective, x0, method="Powell", options={"maxfev": self.max_evals, "xtol": 1e-3, "ftol": 1e-5})
-        self.params_ = res.x
-        self.train_tvd_ = float(res.fun)
+
+        def powell(f, x, budget):
+            return minimize(f, x, method="Powell", options={"maxfev": budget, "xtol": 1e-3, "ftol": 1e-5})
+
+        if not self.saturation:
+            res = powell(objective, x0, self.max_evals)
+            self.params_, self.train_tvd_ = res.x, float(res.fun)
+            self.stages_ = [self.train_tvd_]
+            return self
+        # Fitting all 12 parameters at once spends the whole budget on the law weights
+        # before Powell reaches the caps. Stage them instead:
+        # 1) law weights with caps at the hard limits (≈ plain law),
+        # 2) caps only, 3) everything together, from there.
+        caps0 = np.array([math.log(THETA_MAX), math.log(PHI_MAX)])
+        r1 = powell(lambda wv: objective(np.r_[wv, caps0]), x0, self.max_evals)
+        r2 = powell(lambda c: objective(np.r_[r1.x, c]), caps0, self.cap_evals)
+        r3 = powell(objective, np.r_[r1.x, r2.x], self.polish_evals)
+        self.params_, self.train_tvd_ = r3.x, float(r3.fun)
+        self.stages_ = [float(r1.fun), float(r2.fun), float(r3.fun)]
         return self
 
     def predict(self, views: list[RunView]) -> list[Distribution]:
@@ -221,10 +256,18 @@ class LearnedTwin:
 
     def learned_law(self) -> dict:
         """Öğrenilen ağırlıklar (log-log eğimleri). Gizli yasa: θ ∝ hata^0.5, φ ∝ (1/|Δf|)^1."""
-        w, v = self._unpack(self.params_)
+        w, v, cap_t, cap_p = self._unpack(self.params_)
+        caps = {}
+        if self.saturation:
+            caps = {
+                "theta_cap": min(THETA_MAX, float(np.exp(cap_t))),
+                "phi_cap": min(PHI_MAX, float(np.exp(cap_p))),
+            }
         return {
             "theta": dict(zip(EDGE_FEATURES, map(float, w))),
             "phi": dict(zip(PAIR_FEATURES, map(float, v))),
+            **caps,
             "objective_evals": len(self.history),
             "train_tvd": getattr(self, "train_tvd_", None),
+            "train_tvd_by_stage": getattr(self, "stages_", None),
         }

@@ -129,3 +129,29 @@ def test_twin_residual_models_in_evaluate(dataset, views):
     )
     assert set(report["overall"]["tvd"]) == {"baseline", "readout_fix", "twin", "twin_gbm"}
     assert len(report["twin_learned_law"]) == 3  # twin her fold'da bir kez eğitilir
+
+
+def test_twin_saturation_law():
+    from app.ml.twin import THETA_MAX, LearnedTwin
+
+    raw = np.array([1e-3, 0.1, 10.0])
+    plain = LearnedTwin._law(raw, THETA_MAX, None)
+    soft = LearnedTwin._law(raw, THETA_MAX, np.log(0.3))
+    assert plain[-1] == THETA_MAX
+    assert soft[0] == pytest.approx(raw[0], rel=1e-4)       # linear for small errors
+    assert soft[-1] == pytest.approx(0.3, rel=1e-6)          # saturates at the cap
+    assert np.all(np.diff(soft) > 0)
+    # caps above the hard limit are clipped to it
+    assert LearnedTwin._law(raw, THETA_MAX, np.log(50.0))[-1] <= THETA_MAX
+
+
+def test_twin_with_saturation_fits_and_reports_caps(dataset, views):
+    from app.ml.twin import LearnedTwin
+
+    train = [v for v in views if v.run.device_id != "fake_quito"]
+    twin = LearnedTwin(dataset.circuits_qasm, dataset.calibrations, max_pairs=30, max_evals=30,
+                       saturation=True, cap_evals=10, polish_evals=10).fit(train)
+    law = twin.learned_law()
+    assert len(twin.params_) == 12 and 0 < law["theta_cap"] <= 1.0 and 0 < law["phi_cap"] <= 0.5
+    stages = law["train_tvd_by_stage"]
+    assert len(stages) == 3 and stages[2] <= stages[1] <= stages[0] <= twin.history[0] + 1e-12

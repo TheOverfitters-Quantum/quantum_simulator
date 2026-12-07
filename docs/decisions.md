@@ -367,6 +367,36 @@ Açığın kapanan kısmı:
 * **twin_gbm doğru ailede twin'le aynı seviyede** (en fazla 0.002 geride). 5.
   denemedeki varsayılan yöntem önerisi (twin_gbm) bu ayarlarda da güvenli.
 
+**8. deneme — twin'e öğrenilen doygunluk (olumsuz sonuç).** 7. denemede ×2 ölçekte
+twin kâhinin gerisinde kaldı (0.0505'e karşı 0.0454). Gizli yasa üst sınırlarla
+kırpıldığı halde twin'in yasası log-doğrusal olduğu için bu bekleniyordu.
+
+* **Eklenen:** her yasaya genel bir yumuşak sınır, `θ = sınır · tanh(ham / sınır)`
+  (`--twin-saturation`). Bu, referanstaki `min` biçiminin kopyası değil.
+* **Eğitim aşamalı yapıldı:** önce ağırlıklar, sonra yalnızca sınırlar, en son hepsi.
+  Bunun nedeni: 12 parametre tek seferde eğitilince Powell bütçesi sınırlara sıra
+  gelmeden bitiyordu.
+
+| Ayar | twin | doygunluklu twin | twin_gbm | doygunluklu twin_gbm | kâhin |
+|---|---|---|---|---|---|
+| ×0.5 | 0.0284 | 0.0282 | 0.0289 | 0.0286 | 0.0283 |
+| ×1 | 0.0375 | 0.0375 | 0.0384 | 0.0382 | 0.0365 |
+| ×2 | 0.0505 | 0.0505 | 0.0513 | 0.0516 | 0.0454 |
+| σ = 0.6 | 0.0596 | 0.0601 | 0.0609 | 0.0606 | 0.0588 |
+| axis | 0.0754 | 0.0752 | 0.0621 | 0.0618 | 0.0363 |
+
+* **Fark yok:** bütün değişimler ≤ 0.0005, yani fold ve çalıştırma gürültüsü
+  içinde.
+* **Sınırlar başlangıç değerlerinden hiç ayrılmadı** (θ için 1.0, φ için 0.5).
+  Yalnızca sınırları ayarlayan aşama eğitim hatasını hiç düşürmedi.
+* **Yorum:** Eğim zaten düşürülmüş durumdayken (θ hata üssü ~0.25) sınırı tek başına
+  indirmek hatayı artırıyor. Eğimi ve sınırı birlikte değiştirmek ise türevsiz
+  arama için zor bir yön; 100 değerlendirmelik ortak ince ayar onu bulamıyor.
+  ×2'deki fark gerçek ama küçük (açığın %3'ü) ve yalnızca uç ayarda.
+* **Karar:** doygunluk varsayılan değil, seçenek olarak kalıyor. Gerçek veride
+  büyük hatalar görülürse yeniden denenmeli; o zaman türevli optimizasyon (ör.
+  diferansiyellenebilir simülasyon) daha uygun olur.
+
 ## KD-06 — Öğrenme modu (son faz)
 
 **Karar:** Platforma son fazda bir öğrenme modu eklenir: 6–8 kısa ders, her biri

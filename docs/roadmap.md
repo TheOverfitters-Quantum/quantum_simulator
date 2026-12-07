@@ -35,7 +35,7 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Grup bazlı split (device / circuit / family / drift) ve değerlendirme raporu
 - [x] Referansa kalıcı sistematik hatalar (CX aşırı dönmesi, ZZ crosstalk) — KD-04
 - [x] Sistematik hata büyüklüklerine duyarlılık analizi (`--systematic-scale`, `--persistent-sigma`)
-- [ ] Twin'e doygunluk (sınır) parametresi — büyük hatada kâhine yaklaşmak için
+- [x] Twin'e doygunluk (sınır) parametresi — denendi, kazanç yok (KD-05, 8. deneme); seçenek olarak kaldı
 - [x] Devre DAG'ı üzerinde GNN, graf'sız MLP karşılaştırması ve GBM üstüne hibrit
 - [x] Bilinebilir tavan (kâhin) ile model–tavan farkının ölçülmesi
 - [x] Öğrenilmiş gürültü modeli (simülasyon döngüde, `twin`) — model–tavan farkını kapatma
