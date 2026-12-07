@@ -42,7 +42,7 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Twin + GBM/GNN artık düzeltmesi
 - [ ] Ablation (özellik grupları)
 - [x] Belirsizlik ve güvenilirlik skoru (FR-10): beklenen hata + konformal %90 sınır (`--uncertainty`)
-- [ ] Cihaz düzeyinde (grup) konformal kapsama
+- [x] Cihaz düzeyinde (grup) konformal kapsama
 - [ ] Model registry ve yayımlama akışı (FR-15)
 
 ## Faz 4 — Platform

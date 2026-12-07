@@ -272,14 +272,18 @@ Eğitim:
 
 | | specified | axis | incoherent | nonlocal |
 |---|---|---|---|---|
-| gerçek ortalama hata (twin_gbm) | 0.0384 | 0.0621 | 0.0340 | 0.0791 |
-| beklenen hata ortalaması | 0.0337 | 0.0587 | 0.0307 | 0.0759 |
-| sıralama (Spearman), öğrenilen skor | **0.76** | **0.86** | **0.75** | **0.85** |
+| gerçek ortalama hata (twin_gbm) | 0.0384 | 0.0620 | 0.0340 | 0.0790 |
+| beklenen hata ortalaması | 0.0337 | 0.0597 | 0.0308 | 0.0745 |
+| sıralama (Spearman), öğrenilen skor | **0.77** | **0.86** | **0.74** | **0.85** |
 | sıralama, en iyi basit skor | 0.70 | 0.81 | 0.69 | 0.82 |
-| %90 sınırın kapsaması (tüm run'lar) | %88.7 | %90.4 | %89.0 | %90.0 |
-| kapsama, en kötü / en iyi cihaz | %65 / %100 | %62 / %100 | %62 / %100 | %69 / %100 |
-| en güvenilir %50'nin ortalama hatası | 0.0198 | 0.0220 | 0.0183 | 0.0280 |
-| aynısı, gerçek hataya göre ideal seçim | 0.0141 | 0.0165 | 0.0135 | 0.0201 |
+| en güvenilir %50'nin ortalama hatası | 0.0197 | 0.0222 | 0.0183 | 0.0276 |
+| aynısı, gerçek hataya göre ideal seçim | 0.0140 | 0.0165 | 0.0134 | 0.0201 |
+| **run düzeyi %90 sınır:** kapsama (tüm run'lar) | %88.8 | %90.6 | %89.2 | %89.7 |
+| — en kötü cihaz / hedefi tutan cihaz payı | %64 / %61 | %62 / %78 | %62 / %67 | %67 / %72 |
+| — ortalama genişlik | 0.075 | 0.136 | 0.065 | 0.167 |
+| **cihaz düzeyi sınır:** kapsama (tüm run'lar) | %97.9 | %98.8 | %97.6 | %98.0 |
+| — en kötü cihaz / hedefi tutan cihaz payı | %89 / %100 | %94 / %100 | %92 / %100 | %89 / %100 |
+| — ortalama genişlik | 0.167 | 0.301 | 0.136 | 0.359 |
 
 Basit skorlar: shot gürültüsü tabanı, tahminin gürültü seviyesi (ideal→tahmin TVD)
 ve twin ile twin_gbm arasındaki fark. Tabloda her senaryonun en iyisi verildi.
@@ -288,14 +292,25 @@ ve twin ile twin_gbm arasındaki fark. Tabloda her senaryonun en iyisi verildi.
   Güvenilir bulunan yarının hatası, tümünün ortalamasının 1/2–1/3'ü; ideal seçime
   yakın. Kullanıcı "bu tahmine güvenebilir miyim" sorusuna anlamlı bir cevap alıyor.
 * **Yanlış ailede de çalışıyor:** beklenen hata, senaryonun gerçek zorluğunu izliyor
-  (0.034 → 0.076). Anlaşmazlık özelliği en çok axis ve nonlocal'de işe yarıyor;
+  (0.031 → 0.075). Anlaşmazlık özelliği en çok axis ve nonlocal'de işe yarıyor;
   bunlar twin'in en çok yanıldığı senaryolar.
-* **%90 sınır, run'ların tamamında hedefi tutturuyor** (%89–90), yanlış ailede bile.
-* **Sınırlama — kapsama cihaz bazında garanti değil:** bazı cihazlarda %62–69'a
-  düşüyor (fake_santiago her senaryoda en düşük). Konformal garanti run'lar
-  üzerinden ortalamadır; bildirilen kalibrasyondan görünmeyen cihaza özgü sapma,
-  sınırı o cihazda aşıyor. Çözüm adayı: cihaz düzeyinde (grup) kalibrasyon. Daha
-  geniş ama cihaz başına da tutan bir sınır verir.
+* **Run düzeyi %90 sınır, run'ların tamamında hedefi tutturuyor** (%89–91),
+  yanlış ailede bile. Ama bu garanti run'lar üzerinden bir ortalama: bazı cihazlarda
+  kapsama %62–67'ye düşüyor (fake_santiago her senaryoda en düşük). Bildirilen
+  kalibrasyondan görünmeyen, cihaza özgü sapma, sınırı o cihazda aşıyor.
+* **Cihaz düzeyi sınır** her kalibrasyon cihazının kendi %90 eşiğini hesaplar ve
+  cihazlar arasındaki dağılımından üst bir değer seçer (β = 0.1; 12 kalibrasyon
+  cihazıyla bu, en kötü cihazın eşiği demektir).
+  * Bütün senaryolarda **her cihaz hedefi tutuyor**, en kötü cihaz %89–94.
+  * Bedeli: sınır 2.1–2.2 kat genişliyor ve tüm run'larda kapsama %98'e çıkıyor
+    (temkinli).
+* **Hangisi ne zaman:**
+  * "Ortalamada %90" yeterliyse, ör. çok cihazlı toplu analizde, run düzeyi sınır.
+  * Tek bir cihaz için söz veriliyorsa, ör. kullanıcıya "bu cihazda hatan en fazla
+    şu olur" deniyorsa, cihaz düzeyi sınır. Arayüzde bu gösterilmeli.
+  * Daha çok kalibrasyon cihazı olunca cihaz düzeyi sınır da daralır.
+* Aynı deney iki kez çalıştırıldığında Spearman ve kapsama değerleri ±0.01 içinde
+  değişti; tablo ikinci çalıştırmadır.
 
 ## KD-06 — Öğrenme modu (son faz)
 
