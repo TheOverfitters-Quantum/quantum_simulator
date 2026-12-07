@@ -312,6 +312,61 @@ ve twin ile twin_gbm arasındaki fark. Tabloda her senaryonun en iyisi verildi.
 * Aynı deney iki kez çalıştırıldığında Spearman ve kapsama değerleri ±0.01 içinde
   değişti; tablo ikinci çalıştırmadır.
 
+**7. deneme — duyarlılık analizi** (doğru aile, 18 cihaz, leave-device-out 3 fold).
+İki ayar değiştirildi:
+
+* **sistematik hata büyüklüğü:** `--systematic-scale`; CX aşırı dönmesi ve ZZ
+  birlikte ölçeklenir, `overrotation_max` / `zz_max` sınırları korunur;
+* **cihaza özgü gizli farklılık:** `--persistent-sigma`; bildirilen kalibrasyondan
+  görünmeyen kısım.
+
+×1 / σ = 0.3, 5. denemenin `specified` çalıştırmasıdır.
+
+| Ayar | baseline | readout_fix | GBM | twin | twin_gbm | kâhin |
+|---|---|---|---|---|---|---|
+| ölçek ×0 (sistematik yok) | 0.0399 | 0.0287 | 0.0292 | **0.0241** | 0.0259 | 0.0244 |
+| ölçek ×0.5 | 0.0644 | 0.0580 | 0.0481 | **0.0284** | 0.0289 | 0.0283 |
+| ölçek ×1 | 0.1075 | 0.1034 | 0.0745 | **0.0375** | 0.0384 | 0.0365 |
+| ölçek ×2 | 0.1690 | 0.1660 | 0.1077 | **0.0505** | 0.0513 | 0.0454 |
+| σ = 0 | 0.1017 | 0.0975 | 0.0698 | **0.0250** | 0.0252 | 0.0232 |
+| σ = 0.3 | 0.1075 | 0.1034 | 0.0745 | **0.0375** | 0.0384 | 0.0365 |
+| σ = 0.6 | 0.1212 | 0.1173 | 0.0864 | **0.0596** | 0.0609 | 0.0588 |
+
+Açığın kapanan kısmı:
+
+| Ayar | GBM | twin | kâhin |
+|---|---|---|---|
+| ×0 | %38 | %56 | %55 |
+| ×0.5 | %31 | %69 | %69 |
+| ×1 | %35 | %74 | %75 |
+| ×2 | %39 | %76 | %79 |
+| σ = 0 | %36 | %86 | %88 |
+| σ = 0.6 | %32 | %57 | %57 |
+
+* **Twin, bütün ayarlarda kâhini izliyor; GBM ise %31–39'da sabit kalıyor.** Mutlak
+  TVD farkı hata büyüdükçe artıyor: ×0.5'te 0.020, ×1'de 0.037, ×2'de 0.057. Fizik
+  biçimini bilmenin değeri, hata büyüdükçe büyüyor.
+* **Sistematik hata yokken (×0) twin uydurma yapmıyor:**
+  * θ'nın sabit terimi −40'a, φ'ninki iki fold'da −42'ye gitti; yani koherent
+    terimleri kapattı.
+  * Twin yine de readout_fix'ten iyi (0.024'e karşı 0.029), çünkü baseline'ın sonlu
+    shot gürültüsünü taşımıyor: dağılımı kesin hesaplıyor. Bu, kâhinle aynı seviye.
+  * GBM ve twin_gbm burada öğrenecek bir şey bulamayıp hafifçe gürültü ekliyor
+    (GBM 0.0292, readout_fix 0.0287).
+* **Büyük hatada (×2) sınırlar devreye giriyor:** gizli yasa `min(sınır, …)`
+  biçiminde. Log-doğrusal twin, eğimleri düşürerek uyum sağlıyor (θ'nın hata üssü
+  0.5 → 0.19–0.27, φ'nin 1.0 → 0.28–0.34). Kâhinle arayı biraz açıyor (%76'ya karşı
+  %79). İyileştirme adayı: twin'e doygunluk (sınır) parametresi eklemek.
+* **Cihaza özgü gizli farklılık, bilinebilecek olanı belirliyor:**
+  * σ = 0'da twin kâhine çok yakın (%86'ya karşı %88); kalan tek bilinemez şey
+    günlük drift.
+  * σ = 0.6'da hem twin hem kâhin %57'ye iniyor. Bildirilen kalibrasyonda olmayan
+    bilgi hiçbir yöntemle geri kazanılamıyor.
+  * Twin–kâhin farkı her σ'da ≤ 0.002; yani kayıp yöntemden değil, verideki
+    bilgiden geliyor.
+* **twin_gbm doğru ailede twin'le aynı seviyede** (en fazla 0.002 geride). 5.
+  denemedeki varsayılan yöntem önerisi (twin_gbm) bu ayarlarda da güvenli.
+
 ## KD-06 — Öğrenme modu (son faz)
 
 **Karar:** Platforma son fazda bir öğrenme modu eklenir: 6–8 kısa ders, her biri
