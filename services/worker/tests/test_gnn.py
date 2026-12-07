@@ -150,7 +150,8 @@ def test_twin_with_saturation_fits_and_reports_caps(dataset, views):
 
     train = [v for v in views if v.run.device_id != "fake_quito"]
     twin = LearnedTwin(dataset.circuits_qasm, dataset.calibrations, max_pairs=30, max_evals=30,
-                       saturation=True).fit(train)
+                       saturation=True, cap_evals=10, polish_evals=10).fit(train)
     law = twin.learned_law()
     assert len(twin.params_) == 12 and 0 < law["theta_cap"] <= 1.0 and 0 < law["phi_cap"] <= 0.5
-    assert law["train_tvd"] <= twin.history[0] + 1e-12
+    stages = law["train_tvd_by_stage"]
+    assert len(stages) == 3 and stages[2] <= stages[1] <= stages[0] <= twin.history[0] + 1e-12

@@ -112,6 +112,8 @@ class LearnedTwin:
     max_evals: int = 600
     asymmetric_readout: bool = True
     saturation: bool = False
+    cap_evals: int = 60            # saturation: stage 2, caps only
+    polish_evals: int = 100        # saturation: stage 3, all parameters
     history: list = field(default_factory=list)
 
     # --- yardımcılar --------------------------------------------------------
@@ -220,12 +222,25 @@ class LearnedTwin:
         x0 = np.zeros(len(EDGE_FEATURES) + len(PAIR_FEATURES))
         x0[0] = math.log(0.05)                       # tipik θ
         x0[len(EDGE_FEATURES)] = math.log(0.01)      # tipik φ
-        if self.saturation:
-            # start with caps at the hard limits, i.e. close to the plain law
-            x0 = np.r_[x0, math.log(THETA_MAX), math.log(PHI_MAX)]
-        res = minimize(objective, x0, method="Powell", options={"maxfev": self.max_evals, "xtol": 1e-3, "ftol": 1e-5})
-        self.params_ = res.x
-        self.train_tvd_ = float(res.fun)
+
+        def powell(f, x, budget):
+            return minimize(f, x, method="Powell", options={"maxfev": budget, "xtol": 1e-3, "ftol": 1e-5})
+
+        if not self.saturation:
+            res = powell(objective, x0, self.max_evals)
+            self.params_, self.train_tvd_ = res.x, float(res.fun)
+            self.stages_ = [self.train_tvd_]
+            return self
+        # Fitting all 12 parameters at once spends the whole budget on the law weights
+        # before Powell reaches the caps. Stage them instead:
+        # 1) law weights with caps at the hard limits (≈ plain law),
+        # 2) caps only, 3) everything together, from there.
+        caps0 = np.array([math.log(THETA_MAX), math.log(PHI_MAX)])
+        r1 = powell(lambda wv: objective(np.r_[wv, caps0]), x0, self.max_evals)
+        r2 = powell(lambda c: objective(np.r_[r1.x, c]), caps0, self.cap_evals)
+        r3 = powell(objective, np.r_[r1.x, r2.x], self.polish_evals)
+        self.params_, self.train_tvd_ = r3.x, float(r3.fun)
+        self.stages_ = [float(r1.fun), float(r2.fun), float(r3.fun)]
         return self
 
     def predict(self, views: list[RunView]) -> list[Distribution]:
@@ -254,4 +269,5 @@ class LearnedTwin:
             **caps,
             "objective_evals": len(self.history),
             "train_tvd": getattr(self, "train_tvd_", None),
+            "train_tvd_by_stage": getattr(self, "stages_", None),
         }
