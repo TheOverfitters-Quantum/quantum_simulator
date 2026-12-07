@@ -1,3 +1,4 @@
+import pytest
 import gzip
 import json
 
@@ -67,3 +68,28 @@ def test_scenario_flag_is_recorded_in_manifest(tmp_path):
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     spec = manifest["config"]["systematic_spec"]
     assert spec["coherent_gate"] == "none" and spec["incoherent_depol"] > 0
+
+
+def test_scaled_spec_for_sensitivity_analysis():
+    from app.dataset import _scaled_spec
+    from quant_core import simulation as S
+
+    base = S.SystematicSpec()
+    assert _scaled_spec(base) is base                                   # defaults: unchanged
+    assert _scaled_spec(base, 0.0).enabled is False
+    double = _scaled_spec(base, 2.0, sigma=0.6)
+    assert double.cx_overrotation == 2 * base.cx_overrotation
+    assert double.zz_strength == 2 * base.zz_strength
+    assert double.persistent_sigma == 0.6 and double.overrotation_max == base.overrotation_max
+    with pytest.raises(ValueError):
+        _scaled_spec(base, -1.0)
+
+
+def test_systematic_scale_flag(tmp_path):
+    main(["--out", str(tmp_path), "--devices", "fake_lima", "--max-qubits", "2",
+          "--instances", "1", "--drifts", "1", "--shots", "128", "--families", "bell",
+          "--systematic-scale", "0"])
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert manifest["config"]["systematic_spec"]["enabled"] is False
+    row = json.loads((tmp_path / "systematics.jsonl").read_text().splitlines()[0])
+    assert not row["overrotation"] and not row["zz"]

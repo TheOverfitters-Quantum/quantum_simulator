@@ -225,6 +225,28 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
     return manifest
 
 
+def _scaled_spec(
+    spec: simulation.SystematicSpec, scale: float = 1.0, sigma: float | None = None
+) -> simulation.SystematicSpec:
+    """Sensitivity analysis (KD-05): scale the coherent error strengths and/or change the
+    spread of the hidden per-device multipliers. Caps (``overrotation_max``, ``zz_max``)
+    are kept, so large scales saturate."""
+    if scale < 0:
+        raise ValueError("--systematic-scale must be >= 0")
+    if scale == 0:
+        return dataclasses.replace(spec, enabled=False)
+    changes = {}
+    if scale != 1.0:
+        changes.update(
+            cx_overrotation=spec.cx_overrotation * scale,
+            zz_strength=spec.zz_strength * scale,
+            incoherent_depol=spec.incoherent_depol * scale,
+        )
+    if sigma is not None:
+        changes["persistent_sigma"] = sigma
+    return dataclasses.replace(spec, **changes) if changes else spec
+
+
 def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
     p = argparse.ArgumentParser(description="Sentetik referans veri seti üretici")
     p.add_argument("--out", required=True, type=Path)
@@ -239,6 +261,14 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
         "--scenario", default="specified", choices=sorted(simulation.SCENARIOS),
         help="sistematik hata yasası (yanlış tanımlanmış aile testleri için, KD-05)",
     )
+    p.add_argument(
+        "--systematic-scale", type=float, default=1.0,
+        help="sistematik hata büyüklüğü çarpanı (CX aşırı dönmesi ve ZZ birlikte); 0 → sistematik hata yok",
+    )
+    p.add_argument(
+        "--persistent-sigma", type=float, default=None,
+        help="cihaz başına gizli çarpanın log-normal σ'sı (varsayılan: senaryonunki)",
+    )
     a = p.parse_args(argv)
     config = DatasetConfig(
         devices=tuple(d.strip() for d in a.devices.split(",") if d.strip()),
@@ -248,7 +278,7 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
         shots=a.shots,
         seed=a.seed,
         families=tuple(a.families.split(",")) if a.families else None,
-        systematic_spec=simulation.SCENARIOS[a.scenario],
+        systematic_spec=_scaled_spec(simulation.SCENARIOS[a.scenario], a.systematic_scale, a.persistent_sigma),
     )
     return config, a.out
 
