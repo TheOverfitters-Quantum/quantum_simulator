@@ -337,6 +337,7 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--models", default="gbm", help="virgülle: " + ", ".join(MODELS))
     p.add_argument("--twin-pairs", type=int, default=400, help="twin optimizasyonunda (devre, cihaz) çifti")
     p.add_argument("--twin-evals", type=int, default=250, help="twin optimizasyonu simülasyon bütçesi")
+    p.add_argument("--twin-saturation", action="store_true", help="twin yasalarına öğrenilen yumuşak doygunluk sınırı")
     p.add_argument("--uncertainty", default=None, help="bu model için belirsizlik skoru (FR-10), ör. twin_gbm")
     p.add_argument("--alpha", type=float, default=0.1, help="üst sınırın hedef kaçırma oranı (0.1 → %%90 kapsama)")
     p.add_argument("--oracle", action="store_true", help="bilinebilir tavanı da hesapla (yavaş, Qiskit gerekir)")
@@ -357,7 +358,7 @@ def main(argv: list[str] | None = None) -> dict:
     context = {
         "qasm": dataset.circuits_qasm,
         "calibrations": dataset.calibrations,
-        "twin": {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals},
+        "twin": {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals, "saturation": a.twin_saturation},
     }
     report = evaluate(views, a.split, a.folds, a.seed, models, oracle=oracle, context=context,
                       uncertainty=a.uncertainty, alpha=a.alpha)
