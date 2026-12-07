@@ -8,7 +8,8 @@ referans dağılımlarını üretir ve bir klasöre yazar:
 | ``circuits.jsonl`` | devre QASM'ı, aile, parametreler, mantıksal özellikler, ideal dağılım | evet |
 | ``calibrations.jsonl`` | cihazların *bildirilen* kalibrasyonu (qubit + kapı) | evet |
 | ``runs.jsonl.gz`` | (devre, cihaz, drift) başına transpile bilgisi, baseline ve referans dağılımı, metrikler | evet (referans = hedef) |
-| ``drifts.jsonl`` | gizli kalibrasyon sapmaları | **hayır** — yalnızca analiz |
+| ``drifts.jsonl`` | gizli günlük kalibrasyon sapmaları | **hayır** — yalnızca analiz |
+| ``systematics.jsonl`` | gizli kalıcı koherent hatalar (cihaz başına) | **hayır** — yalnızca analiz |
 | ``manifest.json`` | sürümler, yapılandırma, cihaz checksum'ları, dosya sha256'ları | — |
 
 Aynı yapılandırma + aynı kütüphane sürümleri → bayt bayt aynı dosyalar.
@@ -32,10 +33,10 @@ from pathlib import Path
 
 from quant_core import benchmarks, metrics, simulation
 from quant_core.calibration import get_backend, get_snapshot
-from quant_core.circuits import CircuitError, extract_features, transpile_for_device
+from quant_core.circuits import CircuitError, extract_features, physical_ops, transpile_for_device
 from quant_core.distributions import FORMAT_VERSION as DISTRIBUTION_FORMAT_VERSION
 
-DATASET_FORMAT_VERSION = "1"
+DATASET_FORMAT_VERSION = "4"  # 2: measured_qubits; 3: sistematik hatalar, edge_counts; 4: ops
 DEFAULT_DEVICES = ["fake_manila", "fake_lima", "fake_quito", "fake_jakarta", "fake_lagos"]
 
 
@@ -49,6 +50,7 @@ class DatasetConfig:
     seed: int = 0
     families: tuple[str, ...] | None = None
     drift_spec: simulation.DriftSpec = simulation.DriftSpec()
+    systematic_spec: simulation.SystematicSpec = simulation.SystematicSpec()
 
 
 def _dumps(obj) -> str:
@@ -112,7 +114,7 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
 
     writers = {
         name: _JsonlWriter(out_dir / name)
-        for name in ["circuits.jsonl", "calibrations.jsonl", "drifts.jsonl", "runs.jsonl.gz"]
+        for name in ["circuits.jsonl", "calibrations.jsonl", "drifts.jsonl", "systematics.jsonl", "runs.jsonl.gz"]
     }
     devices_info: dict[str, dict] = {}
     skipped: list[dict] = []
@@ -154,6 +156,8 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
             ]
             for drift in drifts:
                 writers["drifts.jsonl"].write(drift.to_dict())
+            systematic = simulation.systematic_realization(device_id, config.systematic_spec)
+            writers["systematics.jsonl"].write(systematic.to_dict())
 
             baseline_nm = simulation.baseline_noise_model(device_id)
             device_started = time.monotonic()
@@ -172,10 +176,12 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
                 transpile_info = {
                     k: v for k, v in dataclasses.asdict(tr).items() if k != "circuit"
                 }
+                transpile_info["ops"] = physical_ops(tr.circuit)
+                ref_circuit = simulation.inject_systematic(tr.circuit, systematic)
                 for drift in drifts:
                     ref_seed = simulation.derive_seed("reference", config.seed, name, drift.drift_id)
                     reference = simulation.run_noisy(
-                        tr.circuit, simulation.reference_noise_model(drift), qc.num_clbits, config.shots, ref_seed
+                        ref_circuit, simulation.reference_noise_model(drift), qc.num_clbits, config.shots, ref_seed
                     )
                     writers["runs.jsonl.gz"].write(
                         {
@@ -212,7 +218,7 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
         "files": {
             name: {"rows": w.rows, "sha256": _sha256(w.path)} for name, w in sorted(writers.items())
         },
-        "hidden_files": ["drifts.jsonl"],  # ML eğitiminde kullanılmaz
+        "hidden_files": ["drifts.jsonl", "systematics.jsonl"],  # ML eğitiminde kullanılmaz
     }
     (out_dir / "manifest.json").write_text(_dumps(manifest) + "\n", encoding="utf-8")
     log(f"Bitti: {writers['runs.jsonl.gz'].rows} run, {time.monotonic() - started:.1f} s → {out_dir}")

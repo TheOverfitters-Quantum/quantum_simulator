@@ -8,8 +8,8 @@
 | **baseline** | ``NoiseModel.from_backend`` — cihazın *bildirdiği* kalibrasyon | belgelerdeki Qiskit Aer baseline |
 | **referans** | bildirilen kalibrasyonun gizli, rastgele *kaydırılmış* hâli + asimetrik readout | ML'in tahmin etmeye çalıştığı "gerçek cihaz" |
 
-Referans ile baseline arasındaki farkın iki kaynağı vardır (ikisi de fizik yazmadan,
-yalnızca Qiskit parametreleriyle üretilir):
+Referans ile baseline arasındaki farkın üç kaynağı vardır (hepsi fizik yazmadan,
+yalnızca Qiskit parametreleri ve standart kapılarla üretilir):
 
 1. **Kalibrasyon sapması (drift):** bazı qubitlerde readout, bazı kapılarda hata ve
    bazı qubitlerde T1/T2 değerleri bildirilenden farklıdır. Hangileri ve ne kadar,
@@ -17,6 +17,11 @@ yalnızca Qiskit parametreleriyle üretilir):
 2. **Asimetrik readout:** baseline readout hatasını simetrik kabul eder; gerçek
    cihazlarda 1→0 hatası genelde 0→1'den büyüktür. Fake backend'ler bu iki olasılığı
    ayrı ayrı taşır (prob_meas0_prep1 / prob_meas1_prep0); referans bunları kullanır.
+3. **Sistematik hatalar** (``SystematicSpec``): her cihazda *kalıcı*, devre yapısına
+   bağlı koherent hatalar — CX aşırı dönmesi ve komşu qubitlere ZZ crosstalk.
+   Büyüklükleri bildirilen kalibrasyondan (CX hatası, qubit frekansları) ve cihaza
+   özgü gizli bir çarpandan gelir. Baseline bunları içermez; ML'in öğrenebileceği
+   asıl sinyal budur.
 
 ML modeli yalnızca bildirilen kalibrasyonu ve devreyi görür, drift'i görmez.
 """
@@ -254,6 +259,127 @@ def _build_reference_noise_model(drift: DriftRealization):
     return noise
 
 
+# --- sistematik (kalıcı, koherent) hatalar ---------------------------------
+
+_TWO_Q = {"cx", "ecr", "cz"}
+
+
+@dataclass(frozen=True)
+class SystematicSpec:
+    """Cihaz başına kalıcı koherent hatalar (KD-04, 3. kaynak).
+
+    * CX aşırı dönmesi: her iki-qubit kapıdan sonra ``RZX(θ)``,
+      ``θ = min(overrotation_max, cx_overrotation · √(bildirilen hata) · gizli_çarpan)``.
+    * ZZ crosstalk: iki-qubit kapı sırasında kapı qubiti x'in komşusu c için
+      ``RZZ(φ)`` (c devrede değilse, |0⟩ olduğundan ``RZ(φ)`` x üzerinde),
+      ``φ = zz_strength / max(|f_x − f_c|, zz_min_detuning_ghz) · gizli_çarpan``.
+
+    Gizli çarpanlar log-normal (``persistent_sigma``) ve yalnızca cihaza bağlıdır:
+    aynı cihazın bütün drift'lerinde aynıdır.
+    """
+
+    enabled: bool = True
+    cx_overrotation: float = 2.0
+    overrotation_max: float = 0.5
+    zz_strength: float = 0.015
+    zz_min_detuning_ghz: float = 0.02
+    zz_max: float = 0.3
+    persistent_sigma: float = 0.3
+
+
+@dataclass(frozen=True)
+class SystematicRealization:
+    device_id: str
+    spec: SystematicSpec
+    overrotation: dict[tuple[int, int], float] = field(default_factory=dict)  # yönsüz kuplör → θ
+    zz: dict[tuple[int, int], float] = field(default_factory=dict)  # (kapı qubiti, komşu) → φ
+
+    def to_dict(self) -> dict:
+        return {
+            "device_id": self.device_id,
+            "spec": asdict(self.spec),
+            "overrotation": {f"{a}-{b}": v for (a, b), v in self.overrotation.items()},
+            "zz": {f"{a}>{b}": v for (a, b), v in self.zz.items()},
+        }
+
+
+@lru_cache(maxsize=None)
+def systematic_realization(device_id: str, spec: SystematicSpec = SystematicSpec()) -> SystematicRealization:
+    snap = get_snapshot(device_id)
+    if not spec.enabled:
+        return SystematicRealization(device_id, spec)
+    rng = random.Random(derive_seed("systematic", device_id))
+
+    def _hidden() -> float:
+        return math.exp(rng.gauss(0.0, spec.persistent_sigma))
+
+    edge_error: dict[tuple[int, int], list[float]] = {}
+    for g in snap.gates:
+        if g.gate in _TWO_Q and g.error is not None and len(g.qubits) == 2:
+            edge_error.setdefault(tuple(sorted(g.qubits)), []).append(g.error)
+    overrotation = {
+        edge: min(spec.overrotation_max, spec.cx_overrotation * math.sqrt(sum(errs) / len(errs)) * _hidden())
+        for edge, errs in sorted(edge_error.items())
+    }
+
+    freq = {q.qubit: q.frequency_ghz for q in snap.qubits}
+    neighbours: dict[int, set[int]] = {}
+    for a, b in snap.coupling_map:
+        neighbours.setdefault(a, set()).add(b)
+        neighbours.setdefault(b, set()).add(a)
+    zz = {}
+    for x in sorted(neighbours):
+        for c in sorted(neighbours[x]):
+            hidden = _hidden()
+            if freq.get(x) is None or freq.get(c) is None:
+                continue
+            detuning = max(abs(freq[x] - freq[c]), spec.zz_min_detuning_ghz)
+            zz[(x, c)] = min(spec.zz_max, spec.zz_strength / detuning * hidden)
+    return SystematicRealization(device_id, spec, overrotation, zz)
+
+
+def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -> QuantumCircuit:
+    """Transpile edilmiş devreye kalıcı koherent hata kapılarını ekler.
+
+    Eklenen kapılar (rzx, rzz, rz) gürültü modelinde tanımlı olmadığından Aer onları
+    gürültüsüz, saf hata olarak uygular. Yalnızca devrenin zaten kullandığı
+    qubitlere dokunulur; böylece Aer'in simüle ettiği qubit sayısı artmaz.
+    """
+    if not real.overrotation and not real.zz:
+        return transpiled
+    active = {
+        transpiled.find_bit(q).index
+        for inst in transpiled.data
+        if inst.operation.name not in {"barrier", "delay"}
+        for q in inst.qubits
+    }
+    neighbours: dict[int, list[int]] = {}
+    for x, c in real.zz:
+        neighbours.setdefault(x, []).append(c)
+
+    out = transpiled.copy_empty_like()
+    for inst in transpiled.data:
+        out.append(inst)
+        if inst.operation.name not in _TWO_Q or len(inst.qubits) != 2:
+            continue
+        a, b = (transpiled.find_bit(q).index for q in inst.qubits)
+        theta = real.overrotation.get(tuple(sorted((a, b))), 0.0)
+        if theta:
+            out.rzx(theta, a, b)
+        for x in (a, b):
+            for c in neighbours.get(x, []):
+                if c in (a, b):
+                    continue
+                phi = real.zz.get((x, c), 0.0)
+                if not phi:
+                    continue
+                if c in active:
+                    out.rzz(phi, x, c)
+                else:
+                    out.rz(phi, x)
+    return out
+
+
 # --- gürültülü çalıştırma ---------------------------------------------------
 
 
@@ -271,3 +397,82 @@ def run_noisy(
         transpiled, shots=shots, seed_simulator=seed
     ).result()
     return Distribution.from_counts(result.get_counts(), num_clbits)
+
+
+# --- kesin (örneklemesiz) gürültülü dağılım ---------------------------------
+
+
+def no_drift_spec(spec: DriftSpec = DriftSpec()) -> DriftSpec:
+    """Yalnızca bildirilen kalibrasyon + (varsa) asimetrik readout; sapma yok."""
+    return DriftSpec(
+        readout_fraction=0.0, gate_1q_fraction=0.0, gate_2q_fraction=0.0, coherence_fraction=0.0,
+        asymmetric_readout=spec.asymmetric_readout,
+    )
+
+
+def _readout_matrices(device_id: str, qubits: list[int], asymmetric: bool) -> list:
+    import numpy as np
+
+    cal = {q.qubit: q for q in get_snapshot(device_id).qubits}
+    mats = []
+    for q in qubits:
+        c = cal.get(q)
+        if c is None:
+            mats.append(np.eye(2))
+            continue
+        if asymmetric and c.prob_meas1_prep0 is not None and c.prob_meas0_prep1 is not None:
+            p01, p10 = c.prob_meas1_prep0, c.prob_meas0_prep1
+        else:
+            p01 = p10 = c.readout_error or 0.0
+        p01, p10 = min(p01, _MAX_READOUT_ERROR), min(p10, _MAX_READOUT_ERROR)
+        mats.append(np.array([[1 - p01, p10], [p01, 1 - p10]]))  # sütun: gerçek, satır: okunan
+    return mats
+
+
+def exact_noisy_distributions(
+    circuits: list[QuantumCircuit], device_id: str, noise_model, asymmetric_readout: bool = True
+) -> list[Distribution]:
+    """Transpile edilmiş devrelerin gürültülü çıktı dağılımı, shot gürültüsü olmadan.
+
+    Aer density-matrix yöntemiyle ölçümden hemen önceki kesin olasılıklar alınır,
+    readout hatası bildirilen kalibrasyondan analitik olarak uygulanır. Sonuç
+    parametrelere göre pürüzsüzdür; bu yüzden öğrenilmiş gürültü modelinin
+    optimizasyonunda kullanılır. Ölçümlerin devre sonunda olması gerekir.
+    """
+    import numpy as np
+    from qiskit_aer import AerSimulator
+
+    prepared, layouts = [], []
+    for qc in circuits:
+        mapping = _final_measurements(qc)
+        if mapping is None:
+            raise ValueError("Kesin dağılım için ölçümler devre sonunda olmalı.")
+        clbits = sorted(mapping)
+        qubits = [mapping[c] for c in clbits]
+        body = qc.remove_final_measurements(inplace=False)
+        body.save_probabilities(qubits, label="p")
+        prepared.append(body)
+        layouts.append((qc.num_clbits, clbits, qubits))
+
+    sim = AerSimulator(method="density_matrix", noise_model=noise_model)
+    result = sim.run(prepared, shots=1, seed_simulator=0).result()
+    out = []
+    for i, (num_clbits, clbits, qubits) in enumerate(layouts):
+        probs = np.asarray(result.data(i)["p"], dtype=float)
+        k = len(qubits)
+        tensor = probs.reshape([2] * k) if k else probs
+        for pos, mat in enumerate(_readout_matrices(device_id, qubits, asymmetric_readout)):
+            axis = k - 1 - pos
+            tensor = np.moveaxis(np.tensordot(mat, tensor, axes=([1], [axis])), 0, axis)
+        flat = np.clip(tensor.reshape(-1), 0, None)
+        dist = {}
+        for idx, p in enumerate(flat):
+            if p <= 1e-12:
+                continue
+            bits = ["0"] * num_clbits
+            for pos, c in enumerate(clbits):
+                bits[num_clbits - 1 - c] = "1" if (idx >> pos) & 1 else "0"
+            key = "".join(bits)
+            dist[key] = dist.get(key, 0.0) + float(p)
+        out.append(Distribution.from_probabilities(dist, num_clbits))
+    return out

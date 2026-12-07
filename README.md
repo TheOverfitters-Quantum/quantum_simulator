@@ -66,18 +66,43 @@ python -m app.dataset --out ../../data/datasets/v1 \
 | `circuits.jsonl` | QASM 3, aile, parametreler, mantıksal özellikler, ideal dağılım |
 | `calibrations.jsonl` | cihazların bildirilen kalibrasyonu |
 | `runs.jsonl.gz` | (devre, cihaz, drift) başına transpile bilgisi, baseline ve referans dağılımı, metrikler |
-| `drifts.jsonl` | gizli sapmalar — **ML girdisi değil**, yalnızca analiz |
+| `drifts.jsonl` | gizli günlük sapmalar — **ML girdisi değil**, yalnızca analiz |
+| `systematics.jsonl` | gizli kalıcı koherent hatalar — **ML girdisi değil** |
 | `manifest.json` | kütüphane sürümleri, yapılandırma, cihaz checksum'ları, dosya sha256'ları |
 
 Dağılımlar seyrektir; bitstring'in en sağdaki karakteri klasik bit 0'dır (Qiskit ile aynı).
 
+## Model değerlendirmesi (Faz 3)
+
+```bash
+cd services/worker
+python -m app.ml.evaluate --data ../../data/datasets/v1 --split device \
+  --models gbm,mlp,gnn,gnn_gbm,twin --oracle --out ../../reports/device.json
+```
+
+`--split` her zaman grup bazlıdır: `device` (leave-device-out, ana sonuç), `circuit`,
+`family`, `drift`.
+
+| Yöntem | Ne |
+|---|---|
+| `baseline` | Qiskit Aer, bildirilen kalibrasyon |
+| `readout_fix` | analitik asimetrik readout düzeltmesi (ML değil) — ML'in geçmesi gereken çizgi |
+| `gbm` | gradient boosting, özet özellikler |
+| `mlp` | sinir ağı, özet özellikler (graf yok) |
+| `gnn` | devre DAG'ı üzerinde GNN; `gnn − mlp` = devre yapısının katkısı |
+| `gnn_gbm` | hibrit: GNN, GBM'in kaçırdığını öğrenir |
+| `twin` | öğrenilmiş gürültü modeli: hata parametrelerini bildirilen kalibrasyondan tahmin eder, dağılımı Qiskit Aer hesaplar |
+| `oracle` | model değil: gizli çarpan ve drift dışındaki her şeyi bilen tavan (`--oracle`) |
+
+`floor` sütunu, referans da sonlu shot'la örneklendiği için ulaşılabilecek en düşük TVD'dir.
+
 ## Testler
 
 ```bash
-pip install -e "packages/quant_core[test]" -r services/api/requirements.txt httpx
+pip install -e "packages/quant_core[test]" -r services/api/requirements.txt -r services/worker/requirements.txt httpx
 pytest packages/quant_core
 pytest services/api        # SQLite üzerinde, şema Alembic migration'larıyla kurulur
-pytest services/worker     # veri seti üretici
+pytest services/worker     # veri seti üretici ve ML
 ```
 
 Şema değişikliği yapınca: `cd services/api && alembic revision --autogenerate -m "..."`.

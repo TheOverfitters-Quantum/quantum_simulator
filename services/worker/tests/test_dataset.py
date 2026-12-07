@@ -33,7 +33,7 @@ def test_dataset_files_and_manifest(tmp_path):
     assert len(drifts) == 4
     assert manifest["files"]["runs.jsonl.gz"]["rows"] == len(runs)
     assert set(manifest["devices"]) == {"fake_lima", "fake_manila"}
-    assert manifest["hidden_files"] == ["drifts.jsonl"]
+    assert manifest["hidden_files"] == ["drifts.jsonl", "systematics.jsonl"]
 
     run = runs[0]
     assert {"baseline", "reference", "metrics", "transpile", "seeds"} <= set(run)

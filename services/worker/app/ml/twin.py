@@ -1,0 +1,230 @@
+"""Öğrenilmiş gürültü modeli — simülasyon döngüde (KD-05, "farkı kapat").
+
+Sinir ağı çıktı dağılımını doğrudan tahmin etmek yerine, **hata parametrelerini**
+tahmin eder; dağılımı Qiskit Aer hesaplar. Böylece girişim (koherent hatanın çıktıyı
+nasıl değiştirdiği) öğrenilmek zorunda kalmaz, simülatör onu zaten bilir.
+
+Varsayılan hata ailesi (bildirilen kalibrasyonla Aer'in baseline'ına eklenir):
+
+* her kuplör e için iki-qubit kapıdan sonra ``RZX(θ_e)``
+* her komşu çift (x, c) için ``RZZ(φ_xc)`` (c devrede değilse x'te ``RZ``)
+
+Parametreler bildirilen kalibrasyondan log-doğrusal modellerle gelir:
+
+    log θ_e  = w · [1, log hata_e, log süre_e, log T1_e, log T2_e, log |Δf|_e]
+    log φ_xc = v · [1, log 1/|Δf|_xc, log T1_x, log T2_c]
+
+``w`` ve ``v`` eğitim cihazlarında, Aer'in örneklemesiz (kesin) simülasyon çıktısı
+ile referans arasındaki ortalama TVD en aza indirilerek bulunur (türev gerektirmeyen
+Powell yöntemi). Yeni cihazda yalnızca onun bildirilen kalibrasyonu kullanılır.
+
+Bu ailenin, sentetik referansı üreten süreçle aynı biçimde olduğu bilinmektedir
+(iyi tanımlanmış model). Öğrenilen ağırlıkların gizli yasayı (θ ∝ √hata, φ ∝ 1/|Δf|)
+bulup bulmadığı raporlanır; yanlış tanımlanmış aileye dayanıklılık ayrıca test edilir.
+"""
+from __future__ import annotations
+
+import math
+import random
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from app.ml.features import DeviceTable, RunView
+from quant_core.distributions import Distribution
+from quant_core.metrics import tvd
+
+EDGE_FEATURES = ["bias", "log_err", "log_duration", "log_t1", "log_t2", "log_detuning"]
+PAIR_FEATURES = ["bias", "log_inv_detuning", "log_t1_x", "log_t2_c"]
+THETA_MAX = 1.0
+PHI_MAX = 0.5
+
+
+def _log(x: float | None, default: float = 1.0) -> float:
+    return math.log(x if x and x > 0 else default)
+
+
+def edge_features(table: DeviceTable, durations: dict, edge: tuple[int, int]) -> list[float]:
+    a, b = edge
+    qa, qb = table.qubits.get(a, {}), table.qubits.get(b, {})
+    fa, fb = qa.get("frequency_ghz"), qb.get("frequency_ghz")
+    det = abs(fa - fb) if fa is not None and fb is not None else 0.1
+    return [
+        1.0,
+        _log(table.edges.get(edge), 1e-2),
+        _log(durations.get(edge), 300.0),
+        _log(np.mean([qa.get("t1_us") or 100, qb.get("t1_us") or 100])),
+        _log(np.mean([qa.get("t2_us") or 100, qb.get("t2_us") or 100])),
+        _log(max(det, 0.02)),
+    ]
+
+
+def pair_features(table: DeviceTable, x: int, c: int) -> list[float]:
+    inv = table.inv_detuning(x, c) or 1.0
+    return [
+        1.0,
+        math.log(inv),
+        _log(table.qubits.get(x, {}).get("t1_us"), 100.0),
+        _log(table.qubits.get(c, {}).get("t2_us"), 100.0),
+    ]
+
+
+@dataclass
+class _DeviceData:
+    device_id: str
+    edges: list[tuple[int, int]]
+    edge_x: np.ndarray
+    pairs: list[tuple[int, int]]
+    pair_x: np.ndarray
+
+
+def _device_data(device_id: str, table: DeviceTable, calib: dict) -> _DeviceData:
+    durations: dict[tuple[int, int], list[float]] = defaultdict(list)
+    for g in calib["gates"]:
+        if len(g["qubits"]) == 2 and g.get("duration_ns"):
+            durations[tuple(sorted(g["qubits"]))].append(g["duration_ns"])
+    dur = {e: float(np.mean(v)) for e, v in durations.items()}
+    edges = sorted(table.edges)
+    pairs = sorted((x, c) for x, ns in table.neighbours.items() for c in ns)
+    return _DeviceData(
+        device_id=device_id,
+        edges=edges,
+        edge_x=np.array([edge_features(table, dur, e) for e in edges], dtype=float).reshape(len(edges), len(EDGE_FEATURES)),
+        pairs=pairs,
+        pair_x=np.array([pair_features(table, x, c) for x, c in pairs], dtype=float).reshape(len(pairs), len(PAIR_FEATURES)),
+    )
+
+
+@dataclass
+class LearnedTwin:
+    """``fit(views)`` / ``predict(views)``: CorrectionModel ile aynı arayüz."""
+
+    circuits_qasm: dict[str, str]
+    calibrations: dict[str, dict]
+    seed: int = 0
+    max_pairs: int = 1200          # optimizasyonda kullanılan (devre, cihaz) çifti
+    max_evals: int = 600
+    asymmetric_readout: bool = True
+    history: list = field(default_factory=list)
+
+    # --- yardımcılar --------------------------------------------------------
+
+    def _transpiled(self, circuit_id: str, device_id: str):
+        key = (circuit_id, device_id)
+        if key not in self._tcache:
+            from qiskit import qasm3
+
+            from quant_core.calibration import get_backend
+            from quant_core.circuits import transpile_for_device
+
+            qc = qasm3.loads(self.circuits_qasm[circuit_id])
+            self._tcache[key] = transpile_for_device(qc, get_backend(device_id)).circuit
+        return self._tcache[key]
+
+    def _noise_model(self, device_id: str):
+        from quant_core import simulation as S
+
+        if device_id not in self._nm:
+            spec = S.no_drift_spec(S.DriftSpec(asymmetric_readout=self.asymmetric_readout))
+            self._nm[device_id] = S.reference_noise_model(S.sample_drift(device_id, 0, spec))
+        return self._nm[device_id]
+
+    def _device(self, view: RunView) -> _DeviceData:
+        d = view.run.device_id
+        if d not in self._dev:
+            self._dev[d] = _device_data(d, view.table, self.calibrations[d])
+        return self._dev[d]
+
+    def _unpack(self, params: np.ndarray):
+        nw = len(EDGE_FEATURES)
+        return params[:nw], params[nw:]
+
+    def _realization(self, dev: _DeviceData, w: np.ndarray, v: np.ndarray):
+        from quant_core import simulation as S
+
+        ex = (dev.edge_x - self.x_center_e) if len(dev.edges) else dev.edge_x
+        px = (dev.pair_x - self.x_center_p) if len(dev.pairs) else dev.pair_x
+        theta = np.minimum(THETA_MAX, np.exp(np.clip(ex @ w, -20, 5))) if len(dev.edges) else []
+        phi = np.minimum(PHI_MAX, np.exp(np.clip(px @ v, -20, 5))) if len(dev.pairs) else []
+        return S.SystematicRealization(
+            device_id=dev.device_id,
+            spec=S.SystematicSpec(),
+            overrotation={e: float(t) for e, t in zip(dev.edges, theta)},
+            zz={p: float(f) for p, f in zip(dev.pairs, phi)},
+        )
+
+    def _simulate(self, groups: dict[str, list[str]], params: np.ndarray) -> dict[tuple[str, str], Distribution]:
+        """groups: device_id → devre listesi. Döner: (devre, cihaz) → kesin dağılım."""
+        from quant_core import simulation as S
+
+        w, v = self._unpack(params)
+        out = {}
+        for device_id, circuit_ids in groups.items():
+            real = self._realization(self._dev[device_id], w, v)
+            circuits = [S.inject_systematic(self._transpiled(c, device_id), real) for c in circuit_ids]
+            dists = S.exact_noisy_distributions(
+                circuits, device_id, self._noise_model(device_id), self.asymmetric_readout
+            )
+            out.update({(c, device_id): d for c, d in zip(circuit_ids, dists)})
+        return out
+
+    # --- eğitim -------------------------------------------------------------
+
+    def fit(self, views: list[RunView]) -> "LearnedTwin":
+        from scipy.optimize import minimize
+
+        self._tcache, self._nm, self._dev = {}, {}, {}
+        for v in views:
+            self._device(v)
+        all_e = np.vstack([d.edge_x for d in self._dev.values() if len(d.edges)])
+        all_p = np.vstack([d.pair_x for d in self._dev.values() if len(d.pairs)])
+        # Merkezleme: bias terimi "tipik kuplör/çift" değerini temsil eder.
+        self.x_center_e = np.r_[0.0, all_e[:, 1:].mean(0)]
+        self.x_center_p = np.r_[0.0, all_p[:, 1:].mean(0)]
+
+        # (devre, cihaz) → o çiftin referansları (her drift bir referans).
+        refs: dict[tuple[str, str], list[Distribution]] = defaultdict(list)
+        for v in views:
+            refs[(v.run.circuit_id, v.run.device_id)].append(v.run.reference)
+        keys = sorted(refs)
+        random.Random(self.seed).shuffle(keys)
+        keys = sorted(keys[: self.max_pairs])
+        groups: dict[str, list[str]] = defaultdict(list)
+        for c, d in keys:
+            groups[d].append(c)
+
+        def objective(params):
+            preds = self._simulate(groups, params)
+            loss = float(np.mean([np.mean([tvd(preds[k], r) for r in refs[k]]) for k in keys]))
+            self.history.append(loss)
+            return loss
+
+        x0 = np.zeros(len(EDGE_FEATURES) + len(PAIR_FEATURES))
+        x0[0] = math.log(0.05)                       # tipik θ
+        x0[len(EDGE_FEATURES)] = math.log(0.01)      # tipik φ
+        res = minimize(objective, x0, method="Powell", options={"maxfev": self.max_evals, "xtol": 1e-3, "ftol": 1e-5})
+        self.params_ = res.x
+        self.train_tvd_ = float(res.fun)
+        return self
+
+    def predict(self, views: list[RunView]) -> list[Distribution]:
+        for v in views:
+            self._device(v)
+        groups: dict[str, list[str]] = defaultdict(list)
+        for v in views:
+            key = v.run.circuit_id
+            if key not in groups[v.run.device_id]:
+                groups[v.run.device_id].append(key)
+        preds = self._simulate(groups, self.params_)
+        return [preds[(v.run.circuit_id, v.run.device_id)] for v in views]
+
+    def learned_law(self) -> dict:
+        """Öğrenilen ağırlıklar (log-log eğimleri). Gizli yasa: θ ∝ hata^0.5, φ ∝ (1/|Δf|)^1."""
+        w, v = self._unpack(self.params_)
+        return {
+            "theta": dict(zip(EDGE_FEATURES, map(float, w))),
+            "phi": dict(zip(PAIR_FEATURES, map(float, v))),
+            "objective_evals": len(self.history),
+            "train_tvd": getattr(self, "train_tvd_", None),
+        }

@@ -170,3 +170,29 @@ def test_capacity_exceeded_depends_on_device():
 @pytest.mark.parametrize("n, risk", [(5, "low"), (15, "low"), (16, "medium"), (26, "high")])
 def test_simulation_risk(n, risk):
     assert C.simulation_risk(n) == risk
+
+
+def test_transpile_reports_measured_physical_qubits():
+    qc = QuantumCircuit(3, 2)
+    qc.x(2)
+    qc.measure(2, 0)
+    qc.measure(0, 1)
+    result = C.transpile_for_device(qc, get_backend("fake_manila"))
+    assert len(result.measured_qubits) == 2
+    assert result.measured_qubits[0] == result.final_layout[2]
+    assert result.measured_qubits[1] == result.final_layout[0]
+
+
+def test_physical_ops_lists_gates_with_physical_qubits():
+    qc = QuantumCircuit(2, 2)
+    qc.h(0)
+    qc.cx(0, 1)
+    qc.barrier()
+    qc.measure([0, 1], [0, 1])
+    tr = C.transpile_for_device(qc, get_backend("fake_manila"))
+    ops = C.physical_ops(tr.circuit)
+    assert all(name != "barrier" for name, _, _ in ops)
+    measures = [(q[0], extra[0]) for name, q, extra in ops if name == "measure"]
+    assert sorted(measures, key=lambda m: m[1]) == [(tr.measured_qubits[0], 0), (tr.measured_qubits[1], 1)]
+    assert sum(1 for name, q, _ in ops if len(q) == 2) == tr.two_qubit_gate_count
+    assert any(name == "rz" and len(extra) == 1 for name, _, extra in ops)

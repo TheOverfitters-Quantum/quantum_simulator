@@ -85,6 +85,10 @@ class TranspileResult:
     # Herhangi bir işlemin dokunduğu fiziksel qubitler (routing ara qubitleri dahil).
     active_qubits: list[int]
     circuit: QuantumCircuit = field(repr=False, compare=False)
+    # measured_qubits[c]: klasik bit c'ye ölçülen fiziksel qubit (ölçülmüyorsa None).
+    measured_qubits: list[Optional[int]] = field(default_factory=list)
+    # Yönsüz kuplör ("a-b", a<b) başına iki-qubit kapı sayısı.
+    edge_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _find_line(text: str) -> Optional[int]:
@@ -222,6 +226,15 @@ def transpile_for_device(
             for q in instruction.qubits
         }
     )
+    measured: list[Optional[int]] = [None] * transpiled.num_clbits
+    edge_counts: dict[str, int] = {}
+    for instruction in transpiled.data:
+        if instruction.operation.name == "measure":
+            clbit = transpiled.find_bit(instruction.clbits[0]).index
+            measured[clbit] = transpiled.find_bit(instruction.qubits[0]).index
+        elif len(instruction.qubits) == 2 and instruction.operation.name not in {"barrier", "delay"}:
+            a, b = sorted(transpiled.find_bit(q).index for q in instruction.qubits)
+            edge_counts[f"{a}-{b}"] = edge_counts.get(f"{a}-{b}", 0) + 1
     layout = transpiled.layout
     return TranspileResult(
         device_id=backend.name,
@@ -233,8 +246,36 @@ def transpile_for_device(
         initial_layout=list(layout.initial_index_layout(filter_ancillas=True)) if layout else list(range(qc.num_qubits)),
         final_layout=list(layout.final_index_layout(filter_ancillas=True)) if layout else list(range(qc.num_qubits)),
         active_qubits=active,
+        measured_qubits=measured,
+        edge_counts=dict(sorted(edge_counts.items())),
         circuit=transpiled,
     )
+
+
+def physical_ops(transpiled: QuantumCircuit) -> list[list]:
+    """Transpile edilmiş devrenin kapı listesi: ``[ad, [fiziksel qubitler], [parametreler]]``.
+
+    Bariyer ve gecikme atlanır; ölçümde parametre yerine klasik bit verilir
+    (``["measure", [q], [clbit]]``). Qiskit'e bağımlı olmayan ML kodu (GNN) devre
+    grafını bundan kurar.
+    """
+    ops = []
+    for inst in transpiled.data:
+        name = inst.operation.name
+        if name in {"barrier", "delay"}:
+            continue
+        qubits = [transpiled.find_bit(q).index for q in inst.qubits]
+        if name == "measure":
+            extra = [transpiled.find_bit(inst.clbits[0]).index]
+        else:
+            extra = []
+            for p in inst.operation.params:
+                try:
+                    extra.append(round(float(p), 10))
+                except (TypeError, ValueError):
+                    extra.append(0.0)
+        ops.append([name, qubits, extra])
+    return ops
 
 
 def simulation_risk(num_qubits: int) -> str:

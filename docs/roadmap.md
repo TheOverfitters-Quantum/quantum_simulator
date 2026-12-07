@@ -30,9 +30,17 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 
 ## Faz 3 — ML
 
-- [ ] Özellik tabanlı GBM baseline modeli
-- [ ] Devre DAG'ı üzerinde GNN
-- [ ] Grup bazlı split, leave-device-out değerlendirme, ablation
+- [x] Analitik asimetrik readout düzeltmesi (fizik-bilgili, ML olmayan karşılaştırma)
+- [x] Özellik tabanlı GBM düzeltme modeli + hata seviyesi modeli (`services/worker/app/ml`)
+- [x] Grup bazlı split (device / circuit / family / drift) ve değerlendirme raporu
+- [x] Referansa kalıcı sistematik hatalar (CX aşırı dönmesi, ZZ crosstalk) — KD-04
+- [ ] Sistematik hata büyüklüklerine duyarlılık analizi
+- [x] Devre DAG'ı üzerinde GNN, graf'sız MLP karşılaştırması ve GBM üstüne hibrit
+- [x] Bilinebilir tavan (kâhin) ile model–tavan farkının ölçülmesi
+- [x] Öğrenilmiş gürültü modeli (simülasyon döngüde, `twin`) — model–tavan farkını kapatma
+- [ ] Yanlış tanımlanmış hata ailesine dayanıklılık (referans farklı bir yasayla üretilince)
+- [ ] Twin + GBM/GNN artık düzeltmesi
+- [ ] Ablation (özellik grupları)
 - [ ] Belirsizlik ve güvenilirlik skoru (FR-10)
 - [ ] Model registry ve yayımlama akışı (FR-15)
 

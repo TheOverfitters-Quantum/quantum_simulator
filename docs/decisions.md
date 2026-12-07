@@ -75,6 +75,18 @@ Referansı baseline'dan ayıran iki şey (uygulama: `quant_core/simulation.py`):
    backend'in ayrı ayrı bildirdiği `prob_meas1_prep0` / `prob_meas0_prep1`
    değerlerini kullanır (gerçek cihazlarda 1→0 hatası genelde daha büyüktür).
 
+3. **Kalıcı sistematik hatalar** (`SystematicSpec`, 2026-12-07 eklendi): her
+   iki-qubit kapıdan sonra koherent aşırı dönme `RZX(θ)`,
+   `θ = min(0.5, 2·√(bildirilen CX hatası)·h)`; kapı sırasında komşu qubitlere ZZ
+   crosstalk `RZZ(φ)` (komşu devrede değilse kapı qubitinde `RZ(φ)`),
+   `φ = min(0.3, 0.015 / max(|Δf|, 0.02 GHz)·h)`. `h` cihaz başına gizli, log-normal
+   (σ=0.3) bir çarpandır; drift'ten bağımsızdır, aynı cihazın her gününde aynıdır.
+   Hatalar standart kapılar olarak transpile edilmiş devreye eklenir; Aer bunları
+   gürültüsüz uygular. Baseline bunları içermez; modelin bildirilen kalibrasyon
+   (CX hatası, frekanslar) ve devre yapısından öğrenebileceği asıl sinyal budur.
+   Büyüklükler sentetik dünyanın bir parametresidir; Faz 3'te duyarlılık analizi
+   yapılacak.
+
 Seed'ler (drift, baseline örnekleme, referans örnekleme) `(seed, devre, cihaz, drift)`
 üzerinden sha256 ile türetilir; aynı yapılandırma → aynı veri seti.
 
@@ -110,6 +122,88 @@ belirsizlikten türetilir.
 
 **Gerekçe:** Değişken qubit sayısında yoğun dağılım tahmini ölçeklenmez; düzeltme
 formülasyonu her n için aynı modelle çalışır.
+
+### Sonuçlar (2026-12-07, Faz 3)
+
+**1. deneme — yalnızca drift + asimetrik readout** (5 cihaz, 570 run): GBM yeni
+cihazda analitik readout düzeltmesini geçemedi (0.0245 → 0.0240). Sebep: drift
+bağımsız rastgele, öğrenilecek kalıcı sinyal yok. Bu yüzden referansa kalıcı
+sistematik hatalar eklendi (KD-04, 3. kaynak).
+
+**2. deneme — sistematik hatalarla** (18 cihaz: 5 ve 7 qubitlik fake backend'ler,
+57 devre, cihaz başına 2 drift, 4096 shot, 2052 run, 6 fold). Referansa ortalama
+TVD; gürültü tabanı 0.0125.
+
+| Split | baseline | readout_fix | GBM | GBM, readout_fix'e göre |
+|---|---|---|---|---|
+| device (yeni cihaz) — **ana sonuç** | 0.0960 | 0.0914 | 0.0645 | −%29 |
+| drift (bilinen cihaz, yeni gün) | 0.0960 | 0.0914 | 0.0589 | −%36 |
+| circuit (yeni devre) | 0.0960 | 0.0914 | 0.0753 | −%18 |
+
+Hata seviyesi (ideal→gerçek TVD) tahmininde MAE: baseline 0.077, GBM 0.033 (device).
+
+* Analitik readout düzeltmesi zorunlu karşılaştırma noktası olarak kalır; ML'in
+  katkısı ona göre raporlanır.
+* En zayıf genelleme yeni devrede (özellikle HEA, Clifford, mirror): run düzeyindeki
+  özet özellikler, koherent hatanın devrenin hangi kısmında nasıl biriktiğini
+  yakalayamıyor. **GNN'in gerekçesi budur.**
+* Basis devrelerinde GBM readout_fix'ten biraz kötü; düzeltilmesi gereken bir zayıflık.
+
+**3. deneme — GNN, MLP, hibrit ve bilinebilir tavan** (18 cihaz, 201 devre — aile ×
+qubit sayısı başına 8 örnek —, cihaz başına 2 drift, 7236 run, leave-device-out 6 fold).
+
+| Yöntem | TVD | readout_fix'e göre | Açığın kapanan kısmı* |
+|---|---|---|---|
+| baseline (Qiskit Aer) | 0.1075 | — | %0 |
+| readout_fix (analitik) | 0.1034 | — | %4 |
+| MLP (özet özellikler) | 0.0785 | −%24 | %31 |
+| GNN (devre DAG'ı) | 0.0759 | −%27 | %33 |
+| GNN + GBM önseli (hibrit) | 0.0751 | −%27 | %34 |
+| **GBM** | **0.0741** | **−%28** | **%35** |
+| kâhin (model değil) | 0.0365 | −%65 | %75 |
+| shot gürültüsü tabanı | 0.0123 | | %100 |
+
+\* (baseline − yöntem) / (baseline − taban)
+
+* **GNN − MLP = devre yapısının katkısı:** 0.0785 → 0.0759 (−%3). Kazanç yapının
+  belirleyici olduğu ailelerde: Clifford (0.1152 → 0.1081, GBM'den de iyi) ve mirror.
+  HEA'da GNN zayıf.
+* **GBM hâlâ en iyi tek model**, elle tasarlanmış koherent hata özellikleri sayesinde.
+  Hibrit (GNN, GBM'in kaçırdığını öğrenir) GBM'i geçmiyor.
+* **Öğrenme eğrisi düz:** eğitim devresi 50 → 201 olunca GNN 0.0745 → 0.0707 (3 cihazlık
+  tek bölme). Aynı ailelerden daha çok devre büyük kazanç getirmiyor.
+* **Kâhin ile en iyi model arasında 2 kat fark var.** Kâhin, referansı üreten sürecin
+  formunu bilir, gizli çarpanları ve drift'i bilmez. Yani açığın büyük kısmı
+  gözlenebilir bilgiyle *kapatılabilir* ama modeller onu öğrenemiyor: koherent
+  hatanın girişim yoluyla çıktıyı nasıl değiştirdiğini öğrenmek, kısmen devreyi
+  simüle etmeyi öğrenmek demek.
+* Hata seviyesi (ideal→gerçek TVD) tahmini, GBM: MAE 0.036 (baseline 0.088).
+
+**4. deneme — öğrenilmiş gürültü modeli (simülasyon döngüde)** (aynı veri ve fold'lar).
+Model dağılımı değil, hata parametrelerini tahmin eder: kuplör başına CX aşırı dönmesi
+θ ve komşu çift başına ZZ fazı φ, bildirilen kalibrasyondan log-doğrusal olarak.
+Dağılımı Qiskit Aer örneklemesiz (density matrix) hesaplar; ağırlıklar eğitim
+cihazlarında simülasyon ile referans arasındaki TVD en aza indirilerek bulunur
+(Powell, fold başına ~250 simülasyon turu, ~3 dk).
+
+| Yöntem | TVD | readout_fix'e göre | Açığın kapanan kısmı |
+|---|---|---|---|
+| GBM (önceki en iyi) | 0.0741 | −%28 | %35 |
+| **öğrenilmiş gürültü modeli** | **0.0371** | **−%64** | **%74** |
+| kâhin | 0.0365 | −%65 | %75 |
+
+* Model, gizli çarpanları ve drift'i bilmeden **kâhinin seviyesine ulaştı**; bütün
+  ailelerde kâhinle aynı.
+* **Öğrenilen yasa:** 6 fold'da θ'nın CX hatasına göre üssü 0.46–0.54 (gerçeği 0.5);
+  φ'nin 1/|Δf|'ye göre üssü 0.62–0.64 (gerçeği 1.0 — `zz_max` kırpması ve en küçük
+  frekans farkı sınırı eğimi düşürüyor). Model, referansı üreten yasanın biçimini
+  veriden çıkardı.
+* **Önemli sınırlama:** hata ailesi (CX'ten sonra RZX, komşuya RZZ) referansı üreten
+  süreçle aynı biçimde seçildi; yani model iyi tanımlanmış. Gerçek dünyada aile
+  bilinmez. Sonuç "ML her şeyi çözdü" değil, "doğru varsayılan ailede parametreler
+  bildirilen kalibrasyondan öğrenilebiliyor" demektir. Sıradaki deney: referans farklı
+  bir yasayla (ör. farklı eksenli koherent hata, ekstra depolarizasyon) üretildiğinde
+  twin ne kadar bozuluyor ve GBM/GNN artık düzeltmesi bunu telafi ediyor mu.
 
 ## KD-06 — Öğrenme modu (son faz)
 

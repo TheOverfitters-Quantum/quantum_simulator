@@ -11,6 +11,8 @@ jobs:
         run: |
           pip install -e "packages/quant_core[test]"
           pip install -r services/api/requirements.txt httpx
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r services/worker/requirements.txt
       - name: quant_core testleri
         run: pytest packages/quant_core
       - name: API testleri (SQLite + Alembic migration'ları)

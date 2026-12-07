@@ -88,3 +88,78 @@ def test_reference_differs_from_baseline_beyond_shot_noise():
 def test_reference_model_is_cached():
     d = S.sample_drift(DEV, 0)
     assert S.reference_noise_model(d) is S.reference_noise_model(S.sample_drift(DEV, 0))
+
+
+# --- sistematik hatalar -----------------------------------------------------
+
+
+def test_systematic_is_deterministic_and_drift_independent():
+    a = S.systematic_realization(DEV)
+    b = S.systematic_realization(DEV, S.SystematicSpec())
+    assert a == b
+    assert set(a.overrotation) == {(0, 1), (1, 2), (2, 3), (3, 4)}  # fake_manila doğrusal
+    assert all(0 < t <= a.spec.overrotation_max for t in a.overrotation.values())
+    assert all(0 < p <= a.spec.zz_max for p in a.zz.values())
+    assert a.to_dict()["device_id"] == DEV
+
+
+def test_systematic_disabled_is_identity():
+    real = S.systematic_realization(DEV, S.SystematicSpec(enabled=False))
+    tr = transpile_for_device(B.build("ghz", 3).circuit, get_backend(DEV))
+    assert S.inject_systematic(tr.circuit, real) is tr.circuit
+
+
+def test_inject_systematic_only_touches_active_qubits():
+    tr = transpile_for_device(B.build("ghz", 3).circuit, get_backend(DEV))
+    out = S.inject_systematic(tr.circuit, S.systematic_realization(DEV))
+    ops = out.count_ops()
+    assert ops.get("rzx", 0) == tr.two_qubit_gate_count
+    touched = {out.find_bit(q).index for i in out.data if i.operation.name != "barrier" for q in i.qubits}
+    assert touched == set(tr.active_qubits)
+    # İdeal (gürültüsüz) çıktı değişmeli: koherent hata gürültü modelinden bağımsızdır.
+    assert M.tvd(S.ideal_distribution(tr.circuit), S.ideal_distribution(out)) > 1e-4
+
+
+def test_transpile_edge_counts_match_two_qubit_count():
+    tr = transpile_for_device(B.build("ghz", 4).circuit, get_backend(DEV))
+    assert sum(tr.edge_counts.values()) == tr.two_qubit_gate_count
+    assert all(int(k.split("-")[0]) < int(k.split("-")[1]) for k in tr.edge_counts)
+
+
+# --- kesin gürültülü dağılım -----------------------------------------------
+
+
+def test_exact_noisy_matches_sampling():
+    nm = S.reference_noise_model(S.sample_drift(DEV, 0, S.no_drift_spec()))
+    real = S.systematic_realization(DEV)
+    circuits = []
+    for fam, n in [("ghz", 3), ("bv", 4), ("clifford", 2)]:
+        tr = transpile_for_device(B.build(fam, n).circuit, get_backend(DEV))
+        circuits.append(S.inject_systematic(tr.circuit, real))
+    exact = S.exact_noisy_distributions(circuits, DEV, nm)
+    for qc, d in zip(circuits, exact):
+        assert d.shots is None and d.num_bits == qc.num_clbits
+        sampled = S.run_noisy(qc, nm, qc.num_clbits, 100_000, 11)
+        assert M.tvd(d, sampled) < 0.01
+
+
+def test_exact_noisy_readout_asymmetry_on_basis_state():
+    """|1⟩ hazırlanıp ölçülünce 0 okuma olasılığı bildirilen prob_meas0_prep1 kadar olmalı."""
+    qc = QuantumCircuit(1, 1)
+    qc.x(0)
+    qc.measure(0, 0)
+    tr = transpile_for_device(qc, get_backend(DEV))
+    nm = S.reference_noise_model(S.sample_drift(DEV, 0, S.no_drift_spec()))
+    d = S.exact_noisy_distributions([tr.circuit], DEV, nm)[0]
+    from quant_core.calibration import get_snapshot
+
+    q = get_snapshot(DEV).qubits[tr.measured_qubits[0]]
+    assert d.get("0") == pytest.approx(q.prob_meas0_prep1, abs=0.01)
+
+
+def test_exact_noisy_rejects_mid_circuit_measurement():
+    qc = QuantumCircuit(1, 1)
+    qc.measure(0, 0)
+    qc.x(0)
+    with pytest.raises(ValueError):
+        S.exact_noisy_distributions([qc], DEV, S.baseline_noise_model(DEV))
