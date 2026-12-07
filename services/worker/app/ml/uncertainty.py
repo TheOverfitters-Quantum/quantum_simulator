@@ -21,6 +21,12 @@ How it is trained, so that it is honest on devices it has never seen:
    upper bound with ~(1-alpha) coverage (split-conformal, normalised scores).
    Coverage holds if test devices are exchangeable with the training devices; under
    a misspecified family it may drop, which the evaluation reports.
+4. **Device-level bound.** The bound above holds on average over runs, not for every
+   device: a device whose hidden errors are unusual can be badly under-covered. The
+   device bound takes each calibration device's own (1-alpha) score quantile and then
+   the ``ceil((G+1)(1-beta))/G`` quantile of those over the G devices. A new device
+   exchangeable with them then gets at least (1-alpha) coverage *within the device*
+   with probability ~(1-beta). It is wider; with few devices it is the worst device's.
 
 ``reliability`` is a 0-1 score for the user: 1 at the shot-noise floor, falling as
 the expected error grows (``floor / expected``).
@@ -92,6 +98,12 @@ def out_of_fold(
     return out  # type: ignore[return-value]
 
 
+def _conformal_quantile(scores: np.ndarray, alpha: float) -> float:
+    n = len(scores)
+    level = min(1.0, math.ceil((n + 1) * (1 - alpha)) / n)
+    return float(np.quantile(scores, level, method="higher"))
+
+
 def _regressor(seed: int) -> HistGradientBoostingRegressor:
     return HistGradientBoostingRegressor(
         loss="gamma", max_iter=200, learning_rate=0.05, max_leaf_nodes=15,
@@ -103,6 +115,7 @@ def _regressor(seed: int) -> HistGradientBoostingRegressor:
 class UncertaintyModel:
     seed: int = 0
     alpha: float = 0.1
+    beta: float = 0.1      # device-level bound: share of devices allowed to be under-covered
     n_folds: int = 3
     calibration_scores_: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
@@ -116,16 +129,28 @@ class UncertaintyModel:
             m = _regressor(self.seed).fit(X[tr], y[tr])
             scores[te] = y[te] / np.maximum(m.predict(X[te]), 1e-6)
         self.calibration_scores_ = scores
-        n = len(scores)
-        level = min(1.0, math.ceil((n + 1) * (1 - self.alpha)) / n)
-        self.quantile_ = float(np.quantile(scores, level, method="higher"))
+        self.quantile_ = _conformal_quantile(scores, self.alpha)
+        groups = np.asarray(groups)
+        self.device_quantiles_ = {
+            str(g): _conformal_quantile(scores[groups == g], self.alpha) for g in sorted(set(groups))
+        }
+        self.quantile_device_ = _conformal_quantile(np.array(list(self.device_quantiles_.values())), self.beta)
         self.model_ = _regressor(self.seed).fit(X, y)
         return self
 
     def predict(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Returns (expected error, upper bound with ~(1 - alpha) coverage)."""
+        expected, upper, _ = self.predict_bounds(X)
+        return expected, upper
+
+    def predict_bounds(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Returns (expected error, run-level upper bound, device-level upper bound)."""
         expected = np.clip(self.model_.predict(X), 0.0, 1.0)
-        return expected, np.clip(expected * self.quantile_, 0.0, 1.0)
+        return (
+            expected,
+            np.clip(expected * self.quantile_, 0.0, 1.0),
+            np.clip(expected * self.quantile_device_, 0.0, 1.0),
+        )
 
 
 def reliability(expected: np.ndarray, floor: np.ndarray) -> np.ndarray:
@@ -144,12 +169,14 @@ def spearman(a, b) -> float:
 
 
 def summarize(rows: list[dict]) -> dict:
-    """rows: per-run dicts with ``expected``, ``upper``, ``true``, ``floor``, ``naive``."""
+    """rows: per-run dicts with ``expected``, ``upper``, ``upper_device``, ``true``,
+    ``floor``, ``naive``."""
     if not rows:
         return {}
     true = np.array([r["true"] for r in rows])
     exp = np.array([r["expected"] for r in rows])
     upper = np.array([r["upper"] for r in rows])
+    upper_dev = np.array([r["upper_device"] for r in rows])
     order = np.argsort(exp)  # most confident first
     retained = {}
     for share in (0.5, 0.8):
@@ -165,6 +192,8 @@ def summarize(rows: list[dict]) -> dict:
         "spearman_naive": {k: spearman([r["naive"][k] for r in rows], true) for k in rows[0]["naive"]},
         "coverage": float((true <= upper).mean()),
         "mean_upper": float(upper.mean()),
+        "coverage_device_bound": float((true <= upper_dev).mean()),
+        "mean_upper_device_bound": float(upper_dev.mean()),
         # Mean true error of the most confident share of runs (selective prediction);
         # "ideal" ranks by the true error itself.
         "retained_mean_tvd": retained,

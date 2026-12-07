@@ -39,6 +39,7 @@ bile sıfır TVD alamaz; bu sütun o beklenen gürültü tabanıdır.
 from __future__ import annotations
 
 import argparse
+import math
 import json
 import sys
 import time
@@ -197,7 +198,7 @@ def _uncertainty_fold(train, test, test_preds, train_views, test_views, base, *,
     groups = np.array([v.run.device_id for v in train_views])
     model = U.UncertaintyModel(seed=seed, alpha=alpha).fit(X_tr, errors, groups)
     X_te = np.vstack([U.features(v, p, o.fix) for v, p, o in zip(test_views, test_preds, test)])
-    expected, upper = model.predict(X_te)
+    expected, upper, upper_dev = model.predict_bounds(X_te)
     floors = X_te[:, len(U.RUN_FEATURES) + U.DISAGREEMENT_FEATURES.index("floor_pred")]
     rel = U.reliability(expected, floors)
     out = []
@@ -205,6 +206,7 @@ def _uncertainty_fold(train, test, test_preds, train_views, test_views, base, *,
         out.append({
             "expected": float(expected[i]),
             "upper": float(upper[i]),
+            "upper_device": float(upper_dev[i]),
             "reliability": float(rel[i]),
             "true": tvd(p, v.run.reference),
             "floor": float(floors[i]),
@@ -224,12 +226,25 @@ def summarize_uncertainty(per_run: list[dict], model: str, alpha: float) -> dict
     for r in per_run:
         by_device[r["device_id"]].append(r["uncertainty"])
     devices = {d: U.summarize(rs) for d, rs in sorted(by_device.items())}
-    cov = [b["coverage"] for b in devices.values()]
+    target = 1 - alpha
+
+    def spread(key):
+        cov = [b[key] for b in devices.values()]
+        return {
+            "min": float(min(cov)),
+            "max": float(max(cov)),
+            # with a finite device, exact (1-alpha) is noisy; allow one binomial s.e.
+            "share_of_devices_ok": float(np.mean([
+                c >= target - math.sqrt(target * (1 - target) / b["runs"]) for c, b in zip(cov, devices.values())
+            ])),
+        }
+
     return {
         "model": model,
         "alpha": alpha,
         "overall": U.summarize(rows),
-        "device_coverage": {"min": float(min(cov)), "max": float(max(cov))},
+        "device_coverage": spread("coverage"),
+        "device_coverage_device_bound": spread("coverage_device_bound"),
         "by_device": devices,
     }
 
@@ -303,6 +318,9 @@ def format_report(report: dict) -> str:
             f"Belirsizlik ({u['model']}): Spearman {o['spearman']:.2f} (basit: {naive}); "
             f"MAE {o['mae']:.4f}; %{(1 - u['alpha']) * 100:.0f} sınır kapsaması {o['coverage']:.1%} "
             f"(cihaz bazında {u['device_coverage']['min']:.0%}–{u['device_coverage']['max']:.0%}); "
+            f"cihaz düzeyi sınır: kapsama {o['coverage_device_bound']:.1%}, en kötü cihaz "
+            f"{u['device_coverage_device_bound']['min']:.0%}, ort. genişlik {o['mean_upper_device_bound']:.4f} "
+            f"(run düzeyi {o['mean_upper']:.4f}); "
             f"en güvenli %50: {o['retained_mean_tvd']['50%']:.4f} (ideal {o['retained_mean_tvd_ideal']['50%']:.4f}, "
             f"hepsi {o['mean_true']:.4f})"
         )

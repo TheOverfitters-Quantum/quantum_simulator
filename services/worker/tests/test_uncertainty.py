@@ -71,6 +71,8 @@ def test_evaluate_reports_uncertainty(views):
     assert u["model"] == "gbm" and o["runs"] == len(views)
     assert 0.0 <= o["coverage"] <= 1.0 and o["mean_upper"] >= o["mean_expected"]
     assert set(o["spearman_naive"]) == {"floor", "noise_level", "disagreement"}
+    assert o["mean_upper_device_bound"] >= o["mean_upper"]
+    assert 0.0 <= u["device_coverage_device_bound"]["share_of_devices_ok"] <= 1.0
     assert set(u["by_device"]) == {"fake_lima", "fake_manila", "fake_quito"}
     assert "Belirsizlik (gbm)" in format_report(report)
 
@@ -78,3 +80,20 @@ def test_evaluate_reports_uncertainty(views):
 def test_uncertainty_requires_an_evaluated_model(views):
     with pytest.raises(ValueError):
         evaluate(views, "device", 3, models=("gbm",), log=lambda *_: None, uncertainty="twin_gbm")
+
+
+def test_device_bound_covers_every_device():
+    rng = np.random.default_rng(1)
+    n_dev, per = 24, 200
+    groups = np.repeat(np.arange(n_dev), per)
+    X = rng.uniform(0, 1, size=(n_dev * per, 2))
+    device_shift = np.exp(rng.normal(0, 0.4, size=n_dev))[groups]   # hidden, not in X
+    errors = (0.01 + 0.1 * X[:, 0]) * device_shift * rng.gamma(4.0, 0.25, size=len(groups))
+    train = groups < 16
+    model = U.UncertaintyModel(alpha=0.1, beta=0.1).fit(X[train], errors[train], groups[train])
+    expected, upper, upper_dev = model.predict_bounds(X[~train])
+    assert model.quantile_device_ >= model.quantile_ and np.all(upper_dev >= upper)
+    cov_run = [(errors[~train][groups[~train] == g] <= upper[groups[~train] == g]).mean() for g in range(16, n_dev)]
+    cov_dev = [(errors[~train][groups[~train] == g] <= upper_dev[groups[~train] == g]).mean() for g in range(16, n_dev)]
+    assert min(cov_dev) > min(cov_run)
+    assert np.mean(np.array(cov_dev) >= 0.85) >= 0.75
