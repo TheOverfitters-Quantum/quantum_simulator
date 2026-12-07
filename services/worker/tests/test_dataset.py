@@ -58,3 +58,12 @@ def test_capacity_skip_and_cli(tmp_path):
     # fake_armonk 1 qubit: basis n=2 ve bell atlanır
     assert {s["circuit_id"] for s in manifest["skipped"]} == {"basis_n2_i0", "bell_n2_i0"}
     assert manifest["files"]["runs.jsonl.gz"]["rows"] == 1
+
+
+def test_scenario_flag_is_recorded_in_manifest(tmp_path):
+    main(["--out", str(tmp_path), "--devices", "fake_lima", "--max-qubits", "2",
+          "--instances", "1", "--drifts", "1", "--shots", "128", "--families", "bell",
+          "--scenario", "incoherent"])
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    spec = manifest["config"]["systematic_spec"]
+    assert spec["coherent_gate"] == "none" and spec["incoherent_depol"] > 0

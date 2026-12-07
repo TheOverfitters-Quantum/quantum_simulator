@@ -163,3 +163,52 @@ def test_exact_noisy_rejects_mid_circuit_measurement():
     qc.x(0)
     with pytest.raises(ValueError):
         S.exact_noisy_distributions([qc], DEV, S.baseline_noise_model(DEV))
+
+
+# --- yanlış tanımlanmış aile senaryoları ------------------------------------
+
+
+def test_default_scenario_unchanged_by_new_options():
+    """Yeni seçenekler varsayılan senaryoda rastgele sayı çekmez: eski veri setleri aynı kalır."""
+    a = S.systematic_realization(DEV, S.SCENARIOS["specified"])
+    assert a == S.systematic_realization(DEV)
+    assert a.depolarizing == {} and all(c in {x - 1, x + 1} for x, c in a.zz)
+
+
+def _ops(spec, fam="ghz", n=3):
+    tr = transpile_for_device(B.build(fam, n).circuit, get_backend(DEV))
+    out = S.inject_systematic(tr.circuit, S.systematic_realization(DEV, spec))
+    return tr, out.count_ops()
+
+
+def test_axis_scenario_uses_rx_instead_of_rzx():
+    tr, ops = _ops(S.SCENARIOS["axis"])
+    assert ops.get("rzx", 0) == 0
+    assert ops.get("rx", 0) >= tr.two_qubit_gate_count
+
+
+def test_incoherent_scenario_has_no_coherent_error():
+    real = S.systematic_realization(DEV, S.SCENARIOS["incoherent"])
+    assert real.overrotation == {}
+    assert set(real.depolarizing) == {(0, 1), (1, 2), (2, 3), (3, 4)}
+    assert all(0 < p <= real.spec.depol_max for p in real.depolarizing.values())
+    tr, ops = _ops(S.SCENARIOS["incoherent"])
+    assert ops.get("rzx", 0) == 0 and sum(ops.values()) > sum(tr.circuit.count_ops().values())
+
+
+def test_nonlocal_scenario_adds_two_hop_pairs():
+    near = S.systematic_realization(DEV, S.SCENARIOS["specified"])
+    far = S.systematic_realization(DEV, S.SCENARIOS["nonlocal"])
+    extra = set(far.zz) - set(near.zz)
+    assert extra and all(abs(x - c) == 2 for x, c in extra)  # fake_manila doğrusal
+
+
+@pytest.mark.parametrize("name", ["axis", "incoherent", "nonlocal"])
+def test_misspecified_scenarios_change_reference(name):
+    nm = S.reference_noise_model(S.sample_drift(DEV, 0, S.no_drift_spec()))
+    tr = transpile_for_device(B.build("clifford", 3, 1).circuit, get_backend(DEV))
+    a, b = S.exact_noisy_distributions(
+        [S.inject_systematic(tr.circuit, S.systematic_realization(DEV, S.SCENARIOS[s])) for s in ("specified", name)],
+        DEV, nm,
+    )
+    assert M.tvd(a, b) > 1e-3

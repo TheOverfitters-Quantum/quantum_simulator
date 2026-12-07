@@ -38,8 +38,8 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Devre DAG'ı üzerinde GNN, graf'sız MLP karşılaştırması ve GBM üstüne hibrit
 - [x] Bilinebilir tavan (kâhin) ile model–tavan farkının ölçülmesi
 - [x] Öğrenilmiş gürültü modeli (simülasyon döngüde, `twin`) — model–tavan farkını kapatma
-- [ ] Yanlış tanımlanmış hata ailesine dayanıklılık (referans farklı bir yasayla üretilince)
-- [ ] Twin + GBM/GNN artık düzeltmesi
+- [x] Yanlış tanımlanmış hata ailesine dayanıklılık (referans farklı bir yasayla üretilince; `--scenario`)
+- [x] Twin + GBM/GNN artık düzeltmesi
 - [ ] Ablation (özellik grupları)
 - [ ] Belirsizlik ve güvenilirlik skoru (FR-10)
 - [ ] Model registry ve yayımlama akışı (FR-15)

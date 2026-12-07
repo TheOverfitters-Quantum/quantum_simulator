@@ -106,3 +106,26 @@ def test_learned_twin_fits_and_predicts(dataset, views):
     assert len(preds) == len(test)
     for v, p in zip(test, preds):
         assert p.num_bits == v.run.baseline.num_bits and p.shots is None
+
+
+def test_rebase_views_uses_prior_as_starting_point(views):
+    from app.ml.features import rebase_views
+
+    priors = [v.run.baseline for v in views]
+    rebased = rebase_views(views, priors)
+    for v, r in zip(views, rebased):
+        assert r.fix is v.run.baseline and r.run is v.run
+        assert set(v.run.baseline.probs) <= set(r.candidates)
+
+
+def test_twin_residual_models_in_evaluate(dataset, views):
+    context = {
+        "qasm": dataset.circuits_qasm,
+        "calibrations": dataset.calibrations,
+        "twin": {"max_pairs": 30, "max_evals": 20},
+    }
+    report = evaluate(
+        views, "device", 3, models=("twin", "twin_gbm"), log=lambda *_: None, context=context,
+    )
+    assert set(report["overall"]["tvd"]) == {"baseline", "readout_fix", "twin", "twin_gbm"}
+    assert len(report["twin_learned_law"]) == 3  # twin her fold'da bir kez eğitilir

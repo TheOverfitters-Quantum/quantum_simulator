@@ -203,7 +203,56 @@ cihazlarında simülasyon ile referans arasındaki TVD en aza indirilerek bulunu
   bilinmez. Sonuç "ML her şeyi çözdü" değil, "doğru varsayılan ailede parametreler
   bildirilen kalibrasyondan öğrenilebiliyor" demektir. Sıradaki deney: referans farklı
   bir yasayla (ör. farklı eksenli koherent hata, ekstra depolarizasyon) üretildiğinde
-  twin ne kadar bozuluyor ve GBM/GNN artık düzeltmesi bunu telafi ediyor mu.
+  twin ne kadar bozuluyor ve GBM/GNN artık düzeltmesi bunu telafi ediyor mu (→ 5. deneme).
+
+**5. deneme — yanlış tanımlanmış hata ailesi** (18 cihaz, 201 devre, 7236 run,
+leave-device-out 3 fold). Referans dört farklı yasayla üretildi
+(`python -m app.dataset --scenario …`); twin'in varsaydığı aile her senaryoda aynı
+kaldı (CX'ten sonra RZX, en yakın komşuya RZZ):
+
+| Senaryo | Referanstaki kalıcı hata | Twin'in varsayımıyla farkı |
+|---|---|---|
+| `specified` | RZX + en yakın komşuya RZZ | yok (kontrol) |
+| `axis` | CX'ten sonra hedefte RX | koherent hatanın ekseni yanlış |
+| `incoherent` | koherent dönme yok; CX'ten sonra 2-qubit depolarizasyon | hatanın doğası yanlış |
+| `nonlocal` | ZZ iki adım ötedeki qubitlere de ulaşıyor | etkileşim menzili eksik |
+
+`twin_gbm` / `twin_gnn`: twin'in tahmini başlangıç noktası (önsel) alınır, GBM/GNN
+yalnızca twin ile referans arasındaki artığı öğrenir.
+
+Ortalama TVD (parantez içinde açığın kapanan kısmı):
+
+| Yöntem | specified | axis | incoherent | nonlocal |
+|---|---|---|---|---|
+| baseline | 0.1075 | 0.1106 | 0.1029 | 0.1464 |
+| GBM | 0.0745 (%35) | 0.0737 (%38) | 0.0507 (%58) | 0.0976 (%37) |
+| twin | **0.0375** (%74) | 0.0754 (%36) | 0.0607 (%47) | 0.0856 (%46) |
+| twin_gbm | 0.0384 (%73) | **0.0621** (%49) | **0.0340** (%76) | **0.0789** (%50) |
+| twin_gnn | 0.0404 (%71) | 0.0656 (%46) | 0.0364 (%74) | 0.0802 (%50) |
+| kâhin | 0.0365 (%75) | 0.0363 (%76) | 0.0272 (%84) | 0.0402 (%79) |
+
+* **Twin yanlış ailede belirgin bozuluyor:** `axis` ve `incoherent`'te tek başına
+  GBM'in gerisine düşüyor; `nonlocal`'de varsayım kısmen doğru olduğu için hâlâ GBM'den
+  iyi.
+* **Artık düzeltmesi (`twin_gbm`) üç yanlış senaryonun üçünde de en iyi yöntem**;
+  doğru ailede twin'den yalnızca 0.0009 geride. Yani kusurlu fizik önseli + veriyle
+  düzeltme, hem twin'den hem saf GBM'den daha sağlam. Varsayılan yöntem olarak
+  `twin_gbm` öneriliyor. GNN artığı GBM'i geçmedi.
+* **Kâhinle fark yanlış ailede açılıyor:** `incoherent`'te açığın çoğu kapanıyor
+  (kâhinin %91'i), ama `axis` (%65) ve `nonlocal` (%63) senaryolarında büyük bir kısım
+  kalıyor. Yanlış biçimin bıraktığı hata devre özelliklerinden tam öğrenilemiyor.
+* **Öğrenilen yasa yanlışlığı ele veriyor:**
+  * `incoherent`'te θ'nın sabit terimi −39…−56'ya gitti, yani twin koherent dönmeyi
+    kendiliğinden kapattı (gerçekte yok).
+  * `axis`'te θ yasası fold'dan fold'a tutarsız (CX hatası üssü 0.37–1.28, T1 üssü
+    −2.2…+0.6).
+  * `nonlocal`'de φ'nin 1/|Δf| üssü 0.62'den 0.34'e düştü: uzak çiftlerin etkisi
+    zayıf bir ortalamayla emiliyor.
+  * Twin'in eğitim TVD'si doğru ailede kâhinle aynı (0.036), yanlış ailelerde
+    0.06–0.08.
+* **Pratik teşhis (gerçek veriyle de uygulanabilir):** doğrulama kümesinde
+  `twin_gbm` twin'i belirgin şekilde geçiyorsa veya öğrenilen ağırlıklar fold'lar
+  arasında kararsızsa, varsayılan aile eksik demektir.
 
 ## KD-06 — Öğrenme modu (son faz)
 

@@ -21,6 +21,9 @@ Karşılaştırılan yöntemler (hepsi referansa uzaklıkla ölçülür):
 * ``gnn_gbm`` — hibrit: GNN, GBM tahmininin üstüne kalan farkı öğrenir
 * ``twin`` — öğrenilmiş gürültü modeli: hata parametrelerini bildirilen kalibrasyondan
   tahmin eder, dağılımı Qiskit Aer hesaplar (bkz. ``twin.py``)
+* ``twin_gbm`` / ``twin_gnn`` — twin tahmininin üstüne GBM / GNN artık düzeltmesi.
+  Twin'in yalnızca ~10 parametresi olduğundan eğitim kümesindeki tahminleri doğrudan
+  kullanılır (aşırı uyum ihmal edilebilir).
 * ``oracle`` (``--oracle``) — model değil; gizli çarpanlar ve drift dışındaki her
   şeyi bilen tavan (bkz. ``oracle.py``)
 
@@ -45,14 +48,14 @@ import numpy as np
 from sklearn.model_selection import GroupKFold
 
 from app.ml.data import load_dataset
-from app.ml.features import RunView, build_views
+from app.ml.features import RunView, build_views, rebase_views
 from app.ml.models import CorrectionModel, ErrorLevelModel
 from quant_core.distributions import Distribution
 from quant_core.metrics import jsd, tvd
 
 SPLITS = ("device", "circuit", "family", "drift")
 BASE_METHODS = ("baseline", "readout_fix")
-MODELS = ("gbm", "mlp", "gnn", "gnn_gbm", "twin")
+MODELS = ("gbm", "mlp", "gnn", "gnn_gbm", "twin", "twin_gbm", "twin_gnn")
 
 
 def group_key(view: RunView, by: str) -> str:
@@ -113,12 +116,32 @@ def evaluate(
         )
         levels = level.predict(test)
         preds = {}
+        twin_cache: dict = {}
+
+        def _twin():
+            if "model" not in twin_cache:
+                t0 = time.monotonic()
+                twin = _make_model("twin", seed, neural_overrides, context).fit(train)
+                twin_cache["model"] = twin
+                twin_cache["test"] = twin.predict(test)
+                laws.append({"fold": fold, **twin.learned_law()})
+                log(f"    twin (eğitim): {time.monotonic() - t0:.1f} s")
+            return twin_cache
+
         for name in models:
             t0 = time.monotonic()
-            model = _make_model(name, seed, neural_overrides, context).fit(train)
-            preds[name] = model.predict(test)
             if name == "twin":
-                laws.append({"fold": fold, **model.learned_law()})
+                preds[name] = _twin()["test"]
+            elif name.startswith("twin_"):
+                tc = _twin()
+                if "train_views" not in tc:
+                    tc["train_views"] = rebase_views(train, tc["model"].predict(train))
+                    tc["test_views"] = rebase_views(test, tc["test"])
+                base_name = name.split("_", 1)[1]
+                residual = _make_model(base_name, seed, neural_overrides, context).fit(tc["train_views"])
+                preds[name] = residual.predict(tc["test_views"])
+            else:
+                preds[name] = _make_model(name, seed, neural_overrides, context).fit(train).predict(test)
             log(f"    {name}: {time.monotonic() - t0:.1f} s")
         for i, (v, lvl) in enumerate(zip(test, levels)):
             r = v.run
@@ -222,7 +245,7 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", type=Path, default=None)
-    p.add_argument("--models", default="gbm", help="virgülle: gbm, mlp, gnn, gnn_gbm, twin")
+    p.add_argument("--models", default="gbm", help="virgülle: " + ", ".join(MODELS))
     p.add_argument("--twin-pairs", type=int, default=400, help="twin optimizasyonunda (devre, cihaz) çifti")
     p.add_argument("--twin-evals", type=int, default=250, help="twin optimizasyonu simülasyon bütçesi")
     p.add_argument("--oracle", action="store_true", help="bilinebilir tavanı da hesapla (yavaş, Qiskit gerekir)")
