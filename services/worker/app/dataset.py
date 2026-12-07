@@ -235,6 +235,10 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
     p.add_argument("--shots", type=int, default=simulation.DEFAULT_SHOTS)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--families", default=None, help="virgülle ayrılmış aile adları (varsayılan: hepsi)")
+    p.add_argument(
+        "--scenario", default="specified", choices=sorted(simulation.SCENARIOS),
+        help="sistematik hata yasası (yanlış tanımlanmış aile testleri için, KD-05)",
+    )
     a = p.parse_args(argv)
     config = DatasetConfig(
         devices=tuple(d.strip() for d in a.devices.split(",") if d.strip()),
@@ -244,6 +248,7 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
         shots=a.shots,
         seed=a.seed,
         families=tuple(a.families.split(",")) if a.families else None,
+        systematic_spec=simulation.SCENARIOS[a.scenario],
     )
     return config, a.out
 

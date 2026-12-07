@@ -276,6 +276,17 @@ class SystematicSpec:
 
     Gizli çarpanlar log-normal (``persistent_sigma``) ve yalnızca cihaza bağlıdır:
     aynı cihazın bütün drift'lerinde aynıdır.
+
+    Yanlış tanımlanmış aile testleri (KD-05) için yasa değiştirilebilir:
+
+    * ``coherent_gate``: ``"rzx"`` (varsayılan), ``"rx_target"`` (hedef qubitte
+      ``RX(θ)``) ya da ``"none"``.
+    * ``incoherent_depol``: > 0 ise her iki-qubit kapıdan sonra iki-qubit
+      depolarizasyon, ``p = min(depol_max, incoherent_depol · hata · gizli_çarpan)``.
+    * ``zz_hops``: 2 ise crosstalk iki adım ötedeki qubitlere de uzanır
+      (``zz_hop2_factor`` ile zayıflatılmış).
+
+    Hazır senaryolar: ``SCENARIOS``.
     """
 
     enabled: bool = True
@@ -285,6 +296,11 @@ class SystematicSpec:
     zz_min_detuning_ghz: float = 0.02
     zz_max: float = 0.3
     persistent_sigma: float = 0.3
+    coherent_gate: str = "rzx"
+    incoherent_depol: float = 0.0
+    depol_max: float = 0.2
+    zz_hops: int = 1
+    zz_hop2_factor: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -293,9 +309,11 @@ class SystematicRealization:
     spec: SystematicSpec
     overrotation: dict[tuple[int, int], float] = field(default_factory=dict)  # yönsüz kuplör → θ
     zz: dict[tuple[int, int], float] = field(default_factory=dict)  # (kapı qubiti, komşu) → φ
+    depolarizing: dict[tuple[int, int], float] = field(default_factory=dict)  # yönsüz kuplör → p
 
     def to_dict(self) -> dict:
         return {
+            "depolarizing": {f"{a}-{b}": v for (a, b), v in self.depolarizing.items()},
             "device_id": self.device_id,
             "spec": asdict(self.spec),
             "overrotation": {f"{a}-{b}": v for (a, b), v in self.overrotation.items()},
@@ -335,7 +353,39 @@ def systematic_realization(device_id: str, spec: SystematicSpec = SystematicSpec
                 continue
             detuning = max(abs(freq[x] - freq[c]), spec.zz_min_detuning_ghz)
             zz[(x, c)] = min(spec.zz_max, spec.zz_strength / detuning * hidden)
-    return SystematicRealization(device_id, spec, overrotation, zz)
+
+    # Ek yasalar: varsayılan senaryoda rastgele sayı çekilmez, böylece eski veri
+    # setleri bayt bayt aynı kalır.
+    if spec.zz_hops >= 2:
+        for x in sorted(neighbours):
+            second = sorted({c for n in neighbours[x] for c in neighbours[n]} - neighbours[x] - {x})
+            for c in second:
+                hidden = _hidden()
+                if freq.get(x) is None or freq.get(c) is None:
+                    continue
+                detuning = max(abs(freq[x] - freq[c]), spec.zz_min_detuning_ghz)
+                zz[(x, c)] = min(spec.zz_max, spec.zz_hop2_factor * spec.zz_strength / detuning * hidden)
+    depolarizing = {}
+    if spec.incoherent_depol > 0:
+        depolarizing = {
+            edge: min(spec.depol_max, spec.incoherent_depol * (sum(errs) / len(errs)) * _hidden())
+            for edge, errs in sorted(edge_error.items())
+        }
+    if spec.coherent_gate == "none":
+        overrotation = {}
+    return SystematicRealization(device_id, spec, overrotation, zz, depolarizing)
+
+
+SCENARIOS: dict[str, SystematicSpec] = {
+    # Öğrenilmiş gürültü modelinin varsaydığı aileyle aynı (iyi tanımlanmış).
+    "specified": SystematicSpec(),
+    # Koherent hata farklı eksende: RZX yerine hedef qubitte RX.
+    "axis": SystematicSpec(coherent_gate="rx_target"),
+    # Koherent hata yok; yerine CX sonrası ek depolarizasyon (hatayla orantılı).
+    "incoherent": SystematicSpec(coherent_gate="none", incoherent_depol=3.0),
+    # RZX + ZZ crosstalk iki adım ötedeki qubitlere de uzanıyor.
+    "nonlocal": SystematicSpec(zz_hops=2),
+}
 
 
 def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -> QuantumCircuit:
@@ -345,8 +395,9 @@ def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -
     gürültüsüz, saf hata olarak uygular. Yalnızca devrenin zaten kullandığı
     qubitlere dokunulur; böylece Aer'in simüle ettiği qubit sayısı artmaz.
     """
-    if not real.overrotation and not real.zz:
+    if not real.overrotation and not real.zz and not real.depolarizing:
         return transpiled
+    coherent_gate = real.spec.coherent_gate
     active = {
         transpiled.find_bit(q).index
         for inst in transpiled.data
@@ -363,9 +414,18 @@ def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -
         if inst.operation.name not in _TWO_Q or len(inst.qubits) != 2:
             continue
         a, b = (transpiled.find_bit(q).index for q in inst.qubits)
-        theta = real.overrotation.get(tuple(sorted((a, b))), 0.0)
+        edge = tuple(sorted((a, b)))
+        theta = real.overrotation.get(edge, 0.0)
         if theta:
-            out.rzx(theta, a, b)
+            if coherent_gate == "rx_target":
+                out.rx(theta, b)
+            else:
+                out.rzx(theta, a, b)
+        p = real.depolarizing.get(edge, 0.0)
+        if p:
+            from qiskit_aer.noise import depolarizing_error
+
+            out.append(depolarizing_error(p, 2).to_instruction(), [a, b])
         for x in (a, b):
             for c in neighbours.get(x, []):
                 if c in (a, b):

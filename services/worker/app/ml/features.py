@@ -142,12 +142,15 @@ def _entropy(d: Distribution) -> float:
     return -sum(p * math.log2(p) for p in d.probs.values() if p > 0)
 
 
-def build_view(run: Run, table: DeviceTable, max_candidates: int = 4096) -> RunView:
+def build_view(run: Run, table: DeviceTable, max_candidates: int = 4096, prior: Distribution | None = None) -> RunView:
+    """``prior`` verilirse analitik readout düzeltmesi yerine o dağılım başlangıç noktası
+    (``fix``) olur; modeller onun üstüne kalan farkı öğrenir (ör. öğrenilmiş gürültü
+    modelinin tahmini)."""
     tr = run.transpile
     measured = tr.get("measured_qubits") or []
     active = tr["active_qubits"]
     q = table.qubits
-    fix = readout_corrected(run.baseline, measured, q)
+    fix = prior if prior is not None else readout_corrected(run.baseline, measured, q)
 
     meas_cal = [q.get(m) for m in measured if m is not None and q.get(m)]
     active_set = set(active)
@@ -228,6 +231,11 @@ def build_view(run: Run, table: DeviceTable, max_candidates: int = 4096) -> RunV
         smoothing=a,
         table=table,
     )
+
+
+def rebase_views(views: list[RunView], priors: list[Distribution]) -> list[RunView]:
+    """Aynı run'lar, başlangıç noktası ``priors`` olacak şekilde yeniden kurulur."""
+    return [build_view(v.run, v.table, prior=p) for v, p in zip(views, priors)]
 
 
 def build_views(dataset) -> list[RunView]:
