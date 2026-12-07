@@ -24,6 +24,8 @@ Karşılaştırılan yöntemler (hepsi referansa uzaklıkla ölçülür):
 * ``twin_gbm`` / ``twin_gnn`` — twin tahmininin üstüne GBM / GNN artık düzeltmesi.
   Twin'in yalnızca ~10 parametresi olduğundan eğitim kümesindeki tahminleri doğrudan
   kullanılır (aşırı uyum ihmal edilebilir).
+* ``--uncertainty M`` — for model M, also an expected error and a conformal upper
+  bound per run (FR-10, see ``uncertainty.py``), trained on out-of-fold errors
 * ``oracle`` (``--oracle``) — model değil; gizli çarpanlar ve drift dışındaki her
   şeyi bilen tavan (bkz. ``oracle.py``)
 
@@ -37,8 +39,8 @@ bile sıfır TVD alamaz; bu sütun o beklenen gürültü tabanıdır.
 from __future__ import annotations
 
 import argparse
-import json
 import math
+import json
 import sys
 import time
 from collections import defaultdict
@@ -49,8 +51,9 @@ from sklearn.model_selection import GroupKFold
 
 from app.ml.data import load_dataset
 from app.ml.features import RunView, build_views, rebase_views
+from app.ml import uncertainty as U
 from app.ml.models import CorrectionModel, ErrorLevelModel
-from quant_core.distributions import Distribution
+from app.ml.uncertainty import shot_noise_floor
 from quant_core.metrics import jsd, tvd
 
 SPLITS = ("device", "circuit", "family", "drift")
@@ -71,11 +74,6 @@ def folds(views: list[RunView], by: str, n_folds: int):
     if k < 2:
         raise ValueError(f"'{by}' bölmesi için en az 2 farklı grup gerekir.")
     return GroupKFold(n_splits=k).split(np.zeros(len(views)), groups=groups), k
-
-
-def shot_noise_floor(d: Distribution, shots: int) -> float:
-    """Gerçek dağılım d iken N shot'lık örneğin beklenen TVD'si (normal yaklaşım)."""
-    return 0.5 * sum(math.sqrt(2 * p * (1 - p) / (math.pi * shots)) for p in d.probs.values())
 
 
 def _make_model(name: str, seed: int, overrides: dict | None = None, context: dict | None = None):
@@ -103,7 +101,11 @@ def evaluate(
     neural_overrides: dict | None = None,
     oracle=None,
     context: dict | None = None,
+    uncertainty: str | None = None,
+    alpha: float = 0.1,
 ) -> dict:
+    if uncertainty is not None and uncertainty not in models:
+        raise ValueError(f"--uncertainty {uncertainty} must be one of the evaluated models.")
     per_run: list[dict] = []
     laws: list[dict] = []
     split_iter, k = folds(views, by, n_folds)
@@ -116,6 +118,7 @@ def evaluate(
         )
         levels = level.predict(test)
         preds = {}
+        consumed = {}  # model -> (train views, test views, model that consumes them)
         twin_cache: dict = {}
 
         def _twin():
@@ -140,9 +143,17 @@ def evaluate(
                 base_name = name.split("_", 1)[1]
                 residual = _make_model(base_name, seed, neural_overrides, context).fit(tc["train_views"])
                 preds[name] = residual.predict(tc["test_views"])
+                consumed[name] = (tc["train_views"], tc["test_views"], base_name)
             else:
                 preds[name] = _make_model(name, seed, neural_overrides, context).fit(train).predict(test)
+                consumed[name] = (train, test, name)
             log(f"    {name}: {time.monotonic() - t0:.1f} s")
+        unc = None
+        if uncertainty is not None:
+            t0 = time.monotonic()
+            unc = _uncertainty_fold(train, test, preds[uncertainty], *consumed[uncertainty],
+                                    seed=seed, alpha=alpha, overrides=neural_overrides, context=context)
+            log(f"    uncertainty ({uncertainty}): {time.monotonic() - t0:.1f} s")
         for i, (v, lvl) in enumerate(zip(test, levels)):
             r = v.run
             ref = r.reference
@@ -165,13 +176,77 @@ def evaluate(
                         "readout_fix": tvd(r.ideal, v.fix),
                         "level_gbm": float(lvl),
                     },
+                    **({"uncertainty": unc[i]} if unc is not None else {}),
                 }
             )
         log(f"  fold {fold + 1}/{k}: {len(train)} eğitim, {len(test)} test run, {time.monotonic() - started:.1f} s")
     report = summarize(per_run, by, k, tuple(models) + (("oracle",) if oracle is not None else ()))
     if laws:
         report["twin_learned_law"] = laws
+    if uncertainty is not None:
+        report["uncertainty"] = summarize_uncertainty(per_run, uncertainty, alpha)
     return report
+
+
+def _uncertainty_fold(train, test, test_preds, train_views, test_views, base, *, seed, alpha, overrides, context):
+    """Fit the uncertainty model on out-of-fold errors of ``base`` over the training
+    devices, then score the test predictions. ``train``/``test`` are the original
+    views (their ``fix`` is the analytic readout fix)."""
+    oof = U.out_of_fold(train_views, lambda: _make_model(base, seed, overrides, context))
+    X_tr = np.vstack([U.features(v, p, o.fix) for v, p, o in zip(train_views, oof, train)])
+    errors = np.array([tvd(p, v.run.reference) for p, v in zip(oof, train_views)])
+    groups = np.array([v.run.device_id for v in train_views])
+    model = U.UncertaintyModel(seed=seed, alpha=alpha).fit(X_tr, errors, groups)
+    X_te = np.vstack([U.features(v, p, o.fix) for v, p, o in zip(test_views, test_preds, test)])
+    expected, upper, upper_dev = model.predict_bounds(X_te)
+    floors = X_te[:, len(U.RUN_FEATURES) + U.DISAGREEMENT_FEATURES.index("floor_pred")]
+    rel = U.reliability(expected, floors)
+    out = []
+    for i, (v, p) in enumerate(zip(test, test_preds)):
+        out.append({
+            "expected": float(expected[i]),
+            "upper": float(upper[i]),
+            "upper_device": float(upper_dev[i]),
+            "reliability": float(rel[i]),
+            "true": tvd(p, v.run.reference),
+            "floor": float(floors[i]),
+            # simple scores the learned one should beat at ranking errors
+            "naive": {
+                "floor": float(floors[i]),
+                "noise_level": tvd(v.run.ideal, p),
+                "disagreement": float(X_te[i, len(U.RUN_FEATURES)]),
+            },
+        })
+    return out
+
+
+def summarize_uncertainty(per_run: list[dict], model: str, alpha: float) -> dict:
+    rows = [r["uncertainty"] for r in per_run]
+    by_device = defaultdict(list)
+    for r in per_run:
+        by_device[r["device_id"]].append(r["uncertainty"])
+    devices = {d: U.summarize(rs) for d, rs in sorted(by_device.items())}
+    target = 1 - alpha
+
+    def spread(key):
+        cov = [b[key] for b in devices.values()]
+        return {
+            "min": float(min(cov)),
+            "max": float(max(cov)),
+            # with a finite device, exact (1-alpha) is noisy; allow one binomial s.e.
+            "share_of_devices_ok": float(np.mean([
+                c >= target - math.sqrt(target * (1 - target) / b["runs"]) for c, b in zip(cov, devices.values())
+            ])),
+        }
+
+    return {
+        "model": model,
+        "alpha": alpha,
+        "overall": U.summarize(rows),
+        "device_coverage": spread("coverage"),
+        "device_coverage_device_bound": spread("coverage_device_bound"),
+        "by_device": devices,
+    }
 
 
 def _mean(rows, path):
@@ -235,6 +310,20 @@ def format_report(report: dict) -> str:
         f"Hata seviyesi (ideal→gerçek TVD) MAE: baseline {e['baseline']:.4f}, "
         f"readout_fix {e['readout_fix']:.4f}, gbm {e['level_gbm']:.4f}"
     )
+    u = report.get("uncertainty")
+    if u:
+        o = u["overall"]
+        naive = ", ".join(f"{k} {v:.2f}" for k, v in o["spearman_naive"].items())
+        lines.append(
+            f"Belirsizlik ({u['model']}): Spearman {o['spearman']:.2f} (basit: {naive}); "
+            f"MAE {o['mae']:.4f}; %{(1 - u['alpha']) * 100:.0f} sınır kapsaması {o['coverage']:.1%} "
+            f"(cihaz bazında {u['device_coverage']['min']:.0%}–{u['device_coverage']['max']:.0%}); "
+            f"cihaz düzeyi sınır: kapsama {o['coverage_device_bound']:.1%}, en kötü cihaz "
+            f"{u['device_coverage_device_bound']['min']:.0%}, ort. genişlik {o['mean_upper_device_bound']:.4f} "
+            f"(run düzeyi {o['mean_upper']:.4f}); "
+            f"en güvenli %50: {o['retained_mean_tvd']['50%']:.4f} (ideal {o['retained_mean_tvd_ideal']['50%']:.4f}, "
+            f"hepsi {o['mean_true']:.4f})"
+        )
     return "\n".join(lines)
 
 
@@ -248,6 +337,8 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--models", default="gbm", help="virgülle: " + ", ".join(MODELS))
     p.add_argument("--twin-pairs", type=int, default=400, help="twin optimizasyonunda (devre, cihaz) çifti")
     p.add_argument("--twin-evals", type=int, default=250, help="twin optimizasyonu simülasyon bütçesi")
+    p.add_argument("--uncertainty", default=None, help="bu model için belirsizlik skoru (FR-10), ör. twin_gbm")
+    p.add_argument("--alpha", type=float, default=0.1, help="üst sınırın hedef kaçırma oranı (0.1 → %%90 kapsama)")
     p.add_argument("--oracle", action="store_true", help="bilinebilir tavanı da hesapla (yavaş, Qiskit gerekir)")
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
 
@@ -268,7 +359,8 @@ def main(argv: list[str] | None = None) -> dict:
         "calibrations": dataset.calibrations,
         "twin": {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals},
     }
-    report = evaluate(views, a.split, a.folds, a.seed, models, oracle=oracle, context=context)
+    report = evaluate(views, a.split, a.folds, a.seed, models, oracle=oracle, context=context,
+                      uncertainty=a.uncertainty, alpha=a.alpha)
     report["dataset"] = {
         "path": str(a.data),
         "files": {k: v["sha256"] for k, v in dataset.manifest["files"].items()},

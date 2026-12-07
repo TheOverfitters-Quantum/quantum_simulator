@@ -41,7 +41,8 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Yanlış tanımlanmış hata ailesine dayanıklılık (referans farklı bir yasayla üretilince; `--scenario`)
 - [x] Twin + GBM/GNN artık düzeltmesi
 - [ ] Ablation (özellik grupları)
-- [ ] Belirsizlik ve güvenilirlik skoru (FR-10)
+- [x] Belirsizlik ve güvenilirlik skoru (FR-10): beklenen hata + konformal %90 sınır (`--uncertainty`)
+- [x] Cihaz düzeyinde (grup) konformal kapsama
 - [ ] Model registry ve yayımlama akışı (FR-15)
 
 ## Faz 4 — Platform
