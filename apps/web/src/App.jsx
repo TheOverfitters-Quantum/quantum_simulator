@@ -3,7 +3,7 @@
 export default function App() {
   return (
     <main>
-      <h1>QuanT Dijital İkiz</h1>
+      <h1>Kuantum Simülatör Platformu</h1>
       {/* TODO: Ekran 1-6 (Analiz Raporu 4.5) buraya bağlanacak */}
     </main>
   );

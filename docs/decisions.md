@@ -1,0 +1,255 @@
+# Kapsam ve Mimari Kararlar
+
+Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, Analiz,
+PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
+maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
+
+Son güncelleme: 2026-12-07 (Faz 2)
+
+---
+
+## KD-01 — Sabit 5-qubit sınırı kaldırıldı
+
+**Karar:** Qubit sınırı, analiz için seçilen backend'in qubit sayısı ve coupling-map'i
+ile belirlenir. Ayrıca simülasyon maliyeti için yapılandırılabilir bir tavan bulunur.
+
+**Gerekçe:** Proje belirli bir fiziksel cihaza bağlı değil (KD-07); sabit beşli
+sınırın teknik bir dayanağı kalmadı. Esnek qubit sayısı, belgelerde "ileride" denilen 20-qubit
+genişlemesini (NFR-07) bugünden gerçek bir gereksinim yapar.
+
+**Sonuç:** Devre, seçilen backend'e sığmıyorsa veya coupling-map üzerinde
+eşlenemiyorsa açıklayıcı hatayla reddedilir. Sığıyor ama simülasyonu pahalıysa
+reddedilmez; `simulation_risk` notu döner ve gürültülü simülasyon asenkron yürür.
+
+## KD-02 — Kalibrasyon kaynağı: Qiskit fake backend'leri
+
+**Karar:** Kalibrasyon verisi `qiskit_ibm_runtime.fake_provider` içindeki, emekli IBM
+cihazlarından alınmış gerçek kalibrasyon anlık görüntülerinden gelir.
+
+**Gerekçe:** Proje fiziksel bir cihazla çalışmıyor (KD-07). Fake backend verileri
+uydurma değil, gerçek cihaz ölçümleridir; ~60+ farklı cihaz, cihazlar arası
+genelleme testi için çeşitlilik sağlar.
+
+**Sonuç:**
+- Kalibrasyon **qubit ve kuplör bazında** saklanır (cihaz ortalaması yetmez).
+- `calibrated_at`, backend'in kendi kalibrasyon tarihidir; kayıt anı değildir.
+- Kalibrasyon verisi statik olduğundan "24 saat güncellik" kuralı (NFR-09) bu fazda
+  anlamını yitirir; alan şemada kalır, ileride canlı kaynak için kullanılır.
+- `source` alanı her zaman verinin kaynağını gösterir; fake backend verisi canlı
+  cihaz verisiymiş gibi sunulmaz.
+
+## KD-03 — Fizik yalnızca Qiskit'te
+
+**Karar:** Gürültü modeli, simülasyon ve transpilation tamamen Qiskit / Qiskit Aer'e
+bırakılır. Projede yeni bir fiziksel gürültü modeli yazılmaz. Braket eklenmez.
+
+**Gerekçe:** Bu bir yapay zekâ / bilgisayar mühendisliği bitirme projesidir; katkı ML
+ve sistem tarafındadır. Tek SDK bakım yükünü azaltır. OpenQASM 3.0 birincil giriş
+formatı olduğu için giriş zaten SDK'dan bağımsızdır (Braket de OpenQASM 3 kabul eder).
+
+**Sonuç:** Qiskit'e dokunan tüm kod tek bir pakette, `packages/quant_core`'dadır
+(devre işleme SS-04, kalibrasyon SS-05, ileride simülasyon SS-06). API ve worker
+kuantum kütüphanesini doğrudan import etmez, bu paketi kullanır; böylece eğitimde ve
+tahminde özellikler aynı kodla hesaplanır. Başka bir SDK gerekirse yalnızca bu paket
+değişir.
+
+## KD-04 — Ground truth: kontrollü kalibrasyon sapmasıyla referans
+
+**Karar:** Gerçek donanım çıktısı yerine "referans cihaz" çıktısı üretilir:
+
+| | Kalibrasyon | Kullanan |
+|---|---|---|
+| **Baseline** | Backend'in **bildirdiği** kalibrasyon → `NoiseModel.from_backend` | Belgelerdeki Qiskit Aer baseline |
+| **Referans** | Aynı kalibrasyonun **gizli, rastgele kaydırılmış** hâli + **asimetrik readout** | ML'in tahmin etmeye çalıştığı "gerçek cihaz" |
+
+ML modeli yalnızca bildirilen kalibrasyonu ve devre yapısını görür; referansın
+gizli sapmalarını görmez.
+
+Referansı baseline'dan ayıran iki şey (uygulama: `quant_core/simulation.py`):
+
+1. **Kalibrasyon sapması** (`DriftSpec`, varsayılanlar): qubitlerin %30'unda readout
+   hatası ×0.5–3, %20'sinde tek-qubit kapı hatası ×0.7–3, kuplörlerin %30'unda
+   iki-qubit kapı hatası ×0.7–3 (iki yön aynı çarpan), qubitlerin %30'unda T1/T2
+   ×0.5–1 (T2 ≤ 2·T1 korunur). Çarpanlar log-uniform; hatalar 0.5'te kırpılır.
+2. **Asimetrik readout:** baseline readout hatasını simetrik varsayar; referans fake
+   backend'in ayrı ayrı bildirdiği `prob_meas1_prep0` / `prob_meas0_prep1`
+   değerlerini kullanır (gerçek cihazlarda 1→0 hatası genelde daha büyüktür).
+
+3. **Kalıcı sistematik hatalar** (`SystematicSpec`, 2026-12-07 eklendi): her
+   iki-qubit kapıdan sonra koherent aşırı dönme `RZX(θ)`,
+   `θ = min(0.5, 2·√(bildirilen CX hatası)·h)`; kapı sırasında komşu qubitlere ZZ
+   crosstalk `RZZ(φ)` (komşu devrede değilse kapı qubitinde `RZ(φ)`),
+   `φ = min(0.3, 0.015 / max(|Δf|, 0.02 GHz)·h)`. `h` cihaz başına gizli, log-normal
+   (σ=0.3) bir çarpandır; drift'ten bağımsızdır, aynı cihazın her gününde aynıdır.
+   Hatalar standart kapılar olarak transpile edilmiş devreye eklenir; Aer bunları
+   gürültüsüz uygular. Baseline bunları içermez; modelin bildirilen kalibrasyon
+   (CX hatası, frekanslar) ve devre yapısından öğrenebileceği asıl sinyal budur.
+   Büyüklükler sentetik dünyanın bir parametresidir; Faz 3'te duyarlılık analizi
+   yapılacak.
+
+Seed'ler (drift, baseline örnekleme, referans örnekleme) `(seed, devre, cihaz, drift)`
+üzerinden sha256 ile türetilir; aynı yapılandırma → aynı veri seti.
+
+**Ölçülen etki (fake_manila, ≤4 qubit, 4096 shot):** aynı modelin iki farklı seed'le
+koşulması arasında ortalama TVD ≈ 0.015 (atış gürültüsü tabanı); baseline ile referans
+arasında ≈ 0.04. Sinyal tabanın ~2.5 katı; ML hedefi gürültülü olduğu için Faz 3'te
+shot sayısının artırılması veya referansın kesin (density matrix) hesaplanması
+değerlendirilecek.
+
+**Gerekçe:** Gerçek cihazlarda bildirilen kalibrasyon ile cihazın o anki davranışı
+arasında fark vardır; ML'in öğreneceği şey bu farktır (sim-to-real / domain
+randomization). Fizik yazmadan, yalnızca Qiskit parametreleriyle üretilir. Baseline
+ile referans farklı olduğu için "baseline'a göre %10 iyileşme" kriteri anlamlı kalır.
+
+**Sonuç:**
+- Referans her yerde **"sentetik referans"** olarak etiketlenir; "gerçek donanım
+  sonucu" olarak sunulmaz (Spesifikasyon 3.5, dürüst raporlama).
+- Sapma parametreleri ve seed'ler sürümlenir (NFR-10 tekrar üretilebilirlik).
+
+## KD-05 — ML problem formülasyonu
+
+**Karar:** Model, 2^n boyutlu dağılımı doğrudan değil, **baseline dağılımına
+uygulanacak düzeltmeyi** ve skaler hata metriklerini tahmin eder. Karşılaştırılacak
+modeller:
+
+1. Özellik tabanlı GBM (XGBoost / LightGBM) — ana baseline model
+2. Devre DAG'ı üzerinde GNN — temsil öğrenme katkısı
+
+**Değerlendirme:** Grup bazlı bölme (aynı devre ailesi ve aynı cihaz aynı split'te),
+görülmemiş cihazlarda genelleme (leave-device-out), ablation, devre ailesi bazında
+hata analizi. Güvenilirlik skoru (FR-10) ensemble veya conformal prediction ile
+belirsizlikten türetilir.
+
+**Gerekçe:** Değişken qubit sayısında yoğun dağılım tahmini ölçeklenmez; düzeltme
+formülasyonu her n için aynı modelle çalışır.
+
+### Sonuçlar (2026-12-07, Faz 3)
+
+**1. deneme — yalnızca drift + asimetrik readout** (5 cihaz, 570 run): GBM yeni
+cihazda analitik readout düzeltmesini geçemedi (0.0245 → 0.0240). Sebep: drift
+bağımsız rastgele, öğrenilecek kalıcı sinyal yok. Bu yüzden referansa kalıcı
+sistematik hatalar eklendi (KD-04, 3. kaynak).
+
+**2. deneme — sistematik hatalarla** (18 cihaz: 5 ve 7 qubitlik fake backend'ler,
+57 devre, cihaz başına 2 drift, 4096 shot, 2052 run, 6 fold). Referansa ortalama
+TVD; gürültü tabanı 0.0125.
+
+| Split | baseline | readout_fix | GBM | GBM, readout_fix'e göre |
+|---|---|---|---|---|
+| device (yeni cihaz) — **ana sonuç** | 0.0960 | 0.0914 | 0.0645 | −%29 |
+| drift (bilinen cihaz, yeni gün) | 0.0960 | 0.0914 | 0.0589 | −%36 |
+| circuit (yeni devre) | 0.0960 | 0.0914 | 0.0753 | −%18 |
+
+Hata seviyesi (ideal→gerçek TVD) tahmininde MAE: baseline 0.077, GBM 0.033 (device).
+
+* Analitik readout düzeltmesi zorunlu karşılaştırma noktası olarak kalır; ML'in
+  katkısı ona göre raporlanır.
+* En zayıf genelleme yeni devrede (özellikle HEA, Clifford, mirror): run düzeyindeki
+  özet özellikler, koherent hatanın devrenin hangi kısmında nasıl biriktiğini
+  yakalayamıyor. **GNN'in gerekçesi budur.**
+* Basis devrelerinde GBM readout_fix'ten biraz kötü; düzeltilmesi gereken bir zayıflık.
+
+**3. deneme — GNN, MLP, hibrit ve bilinebilir tavan** (18 cihaz, 201 devre — aile ×
+qubit sayısı başına 8 örnek —, cihaz başına 2 drift, 7236 run, leave-device-out 6 fold).
+
+| Yöntem | TVD | readout_fix'e göre | Açığın kapanan kısmı* |
+|---|---|---|---|
+| baseline (Qiskit Aer) | 0.1075 | — | %0 |
+| readout_fix (analitik) | 0.1034 | — | %4 |
+| MLP (özet özellikler) | 0.0785 | −%24 | %31 |
+| GNN (devre DAG'ı) | 0.0759 | −%27 | %33 |
+| GNN + GBM önseli (hibrit) | 0.0751 | −%27 | %34 |
+| **GBM** | **0.0741** | **−%28** | **%35** |
+| kâhin (model değil) | 0.0365 | −%65 | %75 |
+| shot gürültüsü tabanı | 0.0123 | | %100 |
+
+\* (baseline − yöntem) / (baseline − taban)
+
+* **GNN − MLP = devre yapısının katkısı:** 0.0785 → 0.0759 (−%3). Kazanç yapının
+  belirleyici olduğu ailelerde: Clifford (0.1152 → 0.1081, GBM'den de iyi) ve mirror.
+  HEA'da GNN zayıf.
+* **GBM hâlâ en iyi tek model**, elle tasarlanmış koherent hata özellikleri sayesinde.
+  Hibrit (GNN, GBM'in kaçırdığını öğrenir) GBM'i geçmiyor.
+* **Öğrenme eğrisi düz:** eğitim devresi 50 → 201 olunca GNN 0.0745 → 0.0707 (3 cihazlık
+  tek bölme). Aynı ailelerden daha çok devre büyük kazanç getirmiyor.
+* **Kâhin ile en iyi model arasında 2 kat fark var.** Kâhin, referansı üreten sürecin
+  formunu bilir, gizli çarpanları ve drift'i bilmez. Yani açığın büyük kısmı
+  gözlenebilir bilgiyle *kapatılabilir* ama modeller onu öğrenemiyor: koherent
+  hatanın girişim yoluyla çıktıyı nasıl değiştirdiğini öğrenmek, kısmen devreyi
+  simüle etmeyi öğrenmek demek.
+* Hata seviyesi (ideal→gerçek TVD) tahmini, GBM: MAE 0.036 (baseline 0.088).
+
+**4. deneme — öğrenilmiş gürültü modeli (simülasyon döngüde)** (aynı veri ve fold'lar).
+Model dağılımı değil, hata parametrelerini tahmin eder: kuplör başına CX aşırı dönmesi
+θ ve komşu çift başına ZZ fazı φ, bildirilen kalibrasyondan log-doğrusal olarak.
+Dağılımı Qiskit Aer örneklemesiz (density matrix) hesaplar; ağırlıklar eğitim
+cihazlarında simülasyon ile referans arasındaki TVD en aza indirilerek bulunur
+(Powell, fold başına ~250 simülasyon turu, ~3 dk).
+
+| Yöntem | TVD | readout_fix'e göre | Açığın kapanan kısmı |
+|---|---|---|---|
+| GBM (önceki en iyi) | 0.0741 | −%28 | %35 |
+| **öğrenilmiş gürültü modeli** | **0.0371** | **−%64** | **%74** |
+| kâhin | 0.0365 | −%65 | %75 |
+
+* Model, gizli çarpanları ve drift'i bilmeden **kâhinin seviyesine ulaştı**; bütün
+  ailelerde kâhinle aynı.
+* **Öğrenilen yasa:** 6 fold'da θ'nın CX hatasına göre üssü 0.46–0.54 (gerçeği 0.5);
+  φ'nin 1/|Δf|'ye göre üssü 0.62–0.64 (gerçeği 1.0 — `zz_max` kırpması ve en küçük
+  frekans farkı sınırı eğimi düşürüyor). Model, referansı üreten yasanın biçimini
+  veriden çıkardı.
+* **Önemli sınırlama:** hata ailesi (CX'ten sonra RZX, komşuya RZZ) referansı üreten
+  süreçle aynı biçimde seçildi; yani model iyi tanımlanmış. Gerçek dünyada aile
+  bilinmez. Sonuç "ML her şeyi çözdü" değil, "doğru varsayılan ailede parametreler
+  bildirilen kalibrasyondan öğrenilebiliyor" demektir. Sıradaki deney: referans farklı
+  bir yasayla (ör. farklı eksenli koherent hata, ekstra depolarizasyon) üretildiğinde
+  twin ne kadar bozuluyor ve GBM/GNN artık düzeltmesi bunu telafi ediyor mu.
+
+## KD-06 — Öğrenme modu (son faz)
+
+**Karar:** Platforma son fazda bir öğrenme modu eklenir: 6–8 kısa ders, her biri
+tek kavram (süperpozisyon, Bell, GHZ, ölçüm hatası, derinlik ve gürültü, topoloji);
+düzenlenebilir QASM editörü; ideal / gürültülü / dijital ikiz tahmini yan yana;
+gürültü oyun alanı (hata oranlarını kaydırıcıyla değiştirme); küçük görevler.
+
+**Gerekçe:** Belgelerdeki ikincil kullanıcı grubu (öğrenciler, yeni başlayanlar) ve
+"raporlar metriklerin anlamını açıklamalı" kısıtı (Spesifikasyon 3.3). Benchmark
+havuzu ve karşılaştırma ekranı zaten yapılacağı için ek maliyeti düşüktür.
+
+**Sınır:** Öğrenme modu ML çekirdeğinin vitrinidir, yerine geçmez. Faz 1–3
+tamamlanmadan başlanmaz.
+
+---
+
+
+## KD-07 — Fiziksel cihaz kapsam dışı; QuanT adı kaldırıldı
+
+**Karar:** Proje QuanT kuantum bilgisayarı ya da başka bir fiziksel cihazla
+çalışmaz: cihaz adaptörü, donanımda çalıştırma (run gönderimi) ve donanım ağına
+dair kurallar kapsamdan çıkarıldı. "QuanT" adı projeden kaldırıldı; yeni ad sonra
+belirlenecek, o zamana kadar çalışma adı **"Kuantum Simülatör Platformu"**.
+
+**Sonuç:** Tüm kalibrasyon Qiskit fake backend'lerinden (KD-02), tüm "gerçek cihaz"
+çıktıları sentetik referanstan (KD-04) gelir. Python paketi (`quant_core`) ad
+belirlenince yeniden adlandırılacak.
+
+## Gereksinimlere etkisi
+
+| Madde | Durum | Not |
+|---|---|---|
+| FR-01, FR-02 | Aynen | |
+| FR-03 | **Değişti** | KD-01: sınır backend'e bağlı |
+| FR-04 | Aynen | Transpile hedefi seçilen fake backend |
+| FR-05 | **Değişti** | Snapshot seçimi → cihaz (backend) seçimi |
+| FR-06 | **Değişti** | Elle kayıt yerine fake provider'dan otomatik; qubit bazlı |
+| FR-07, FR-08 | Aynen | Simülasyon yöntemi qubit sayısına göre seçilir |
+| FR-09 | **Değişti** | KD-05: baseline'a düzeltme |
+| FR-10 | **Değişti** | Güncellik bileşeni yerine eğitim verisine benzerlik + görülmemiş cihaz |
+| FR-11, FR-12 | Aynen | "Gerçek donanım" alanı → "sentetik referans" |
+| FR-13, FR-16 | **Değişti** | Donanım çalıştırması → referans çalıştırması (KD-04) |
+| FR-14 | Genişledi | Shot bütçesi yok; ≥50 yerine yüzlerce/binlerce devre |
+| FR-15, FR-17 | Aynen | |
+| NFR-01 | **Değişti** | p95 < 5 sn yalnızca küçük devrelerde; büyük devrede asenkron |
+| NFR-07 | Öne çıktı | Seyrek dağılım ve ≥20 qubit artık zorunlu |
+| NFR-09 | Askıda | KD-02: statik kalibrasyon |
+| K-01 (QPU bütçesi) | Geçersiz | Gerçek QPU yok |

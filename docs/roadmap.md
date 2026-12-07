@@ -1,0 +1,52 @@
+# Yol Haritası
+
+Kararların gerekçesi için bkz. [decisions.md](decisions.md).
+
+## Faz 1 — Temeli düzelt
+
+- [x] Kalibrasyon şeması qubit ve kuplör bazlı; `calibrated_at` = backend kalibrasyon tarihi (KD-02)
+- [x] FR-03: backend'e bağlı qubit sınırı, transpile ve fiziksel eşleme (KD-01)
+- [x] FR-04: tek-qubit / iki-qubit / CX sayısı, transpile sonrası derinlik; iki-qubit sayım hatasının düzeltilmesi
+- [x] Kalibrasyon adaptörünün düzgün bir Python paketi olması (`sys.path` hilesinin kaldırılması)
+- [x] Alembic migration'ları
+- [x] Birim testleri ve CI'da çalıştırılması
+- [ ] Docker Compose ile uçtan uca deneme (PostgreSQL üzerinde migration)
+
+## Faz 2 — Veri üretim hattı
+
+- [x] Benchmark devre üreticisi: basis, süperpozisyon, Bell, GHZ, rastgele Clifford, mirror, HEA, Bernstein–Vazirani, Grover; değişken qubit sayısı, deterministik, QASM 3
+- [x] İdeal ve baseline simülasyon (FR-07, FR-08) — `quant_core.simulation`
+- [x] Sentetik referans üretici: kalibrasyon sapması + asimetrik readout + türetilmiş seed'ler (KD-04)
+- [x] Seyrek dağılım formatı (NFR-07)
+- [x] Metrikler: TVD, JSD, MAE, Weighted Jaccard + testleri (FR-11)
+- [x] Sürümlü veri seti üretici ve manifest (`services/worker/app/dataset.py`), bayt bayt tekrar üretilebilir
+
+### Faz 2b — Platforma bağlama
+
+- [ ] Simülasyonun worker'da job kuyruğu ile çalışması (SS-10, Redis)
+- [ ] Dağılımların nesne deposunda saklanması (MinIO/S3) ve veritabanında referansı
+- [ ] API uçları: ideal/baseline simülasyon başlat, sonuç ve metrikleri getir
+- [ ] Büyük cihazlarda (127/156 qubit) gürültü modeli üretim süresinin ölçülmesi
+
+## Faz 3 — ML
+
+- [x] Analitik asimetrik readout düzeltmesi (fizik-bilgili, ML olmayan karşılaştırma)
+- [x] Özellik tabanlı GBM düzeltme modeli + hata seviyesi modeli (`services/worker/app/ml`)
+- [x] Grup bazlı split (device / circuit / family / drift) ve değerlendirme raporu
+- [x] Referansa kalıcı sistematik hatalar (CX aşırı dönmesi, ZZ crosstalk) — KD-04
+- [ ] Sistematik hata büyüklüklerine duyarlılık analizi
+- [x] Devre DAG'ı üzerinde GNN, graf'sız MLP karşılaştırması ve GBM üstüne hibrit
+- [x] Bilinebilir tavan (kâhin) ile model–tavan farkının ölçülmesi
+- [x] Öğrenilmiş gürültü modeli (simülasyon döngüde, `twin`) — model–tavan farkını kapatma
+- [ ] Yanlış tanımlanmış hata ailesine dayanıklılık (referans farklı bir yasayla üretilince)
+- [ ] Twin + GBM/GNN artık düzeltmesi
+- [ ] Ablation (özellik grupları)
+- [ ] Belirsizlik ve güvenilirlik skoru (FR-10)
+- [ ] Model registry ve yayımlama akışı (FR-15)
+
+## Faz 4 — Platform
+
+- [ ] Tahmin ve rapor uçları; PDF/JSON dışa aktarma (FR-12, FR-17)
+- [ ] Web arayüzü: yükleme, doğrulama, cihaz seçimi, sonuç, geçmiş
+- [ ] Kimlik doğrulama ve RBAC (SS-03)
+- [ ] **Öğrenme modu** (KD-06)

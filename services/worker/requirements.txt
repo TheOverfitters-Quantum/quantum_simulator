@@ -1,8 +1,8 @@
-qiskit>=1.0
-qiskit-aer>=0.14
+# Qiskit, Aer ve fake backend'ler packages/quant_core üzerinden gelir (KD-03).
 scikit-learn>=1.4
+# GNN (app/ml/gnn.py). CI ve Docker'da CPU sürümü ayrıca kurulur.
+torch>=2.2
 redis>=5.0
 sqlalchemy>=2.0
 psycopg2-binary>=2.9
 boto3>=1.34
-qiskit-ibm-runtime>=0.29

@@ -1,13 +1,21 @@
 name: ci
 on: [pull_request, push]
 jobs:
-  api-tests:
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
-      - run: pip install -r services/api/requirements.txt
-      - run: pip install pytest
-      # TODO: gerçek test paketi eklendiğinde çalıştır (NFR-06: ≥70% coverage)
-      - run: echo "pytest services/api/tests (placeholder)"
+        with: { python-version: "3.11", cache: pip }
+      - name: Bağımlılıklar
+        run: |
+          pip install -e "packages/quant_core[test]"
+          pip install -r services/api/requirements.txt httpx
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r services/worker/requirements.txt
+      - name: quant_core testleri
+        run: pytest packages/quant_core
+      - name: API testleri (SQLite + Alembic migration'ları)
+        run: pytest services/api
+      - name: Worker testleri (veri seti üretici)
+        run: pytest services/worker

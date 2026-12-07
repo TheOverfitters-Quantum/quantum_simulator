@@ -1,11 +1,12 @@
-# Profil 1 — Geliştirme: tek makine, mock QPU adaptörü.
+# Profil 1 — Geliştirme: tek makine, fake backend kalibrasyonu (KD-02).
+# Eski create_all şemasından geçiyorsan bir kez: docker compose ... down -v
 services:
   postgres:
     image: postgres:16
     environment:
-      POSTGRES_USER: quant
-      POSTGRES_PASSWORD: quant
-      POSTGRES_DB: quant
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
     ports: ["5432:5432"]
     volumes: ["pgdata:/var/lib/postgresql/data"]
 
@@ -31,16 +32,18 @@ services:
     ports: ["8000:8000"]
     volumes:
       - ../services/api/app:/app/app
-      - ../integrations/quant-adapter:/app/integrations/quant-adapter
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      - ../services/api/alembic:/app/alembic
+      - ../packages/quant_core:/packages/quant_core
+    command: >-
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      --reload-dir /app/app --reload-dir /packages/quant_core/src"
 
   worker:
     build:
       context: ..
       dockerfile: services/worker/Dockerfile
     env_file: ../.env
-    environment:
-      QUANT_ADAPTER_MODE: mock
     depends_on: [postgres, redis, minio]
 
 volumes:
