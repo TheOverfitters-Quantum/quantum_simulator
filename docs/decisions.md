@@ -254,6 +254,49 @@ Ortalama TVD (parantez içinde açığın kapanan kısmı):
   `twin_gbm` twin'i belirgin şekilde geçiyorsa veya öğrenilen ağırlıklar fold'lar
   arasında kararsızsa, varsayılan aile eksik demektir.
 
+**6. deneme — tahmin başına belirsizlik ve güvenilirlik skoru (FR-10)** (5. denemenin
+veri setleri, leave-device-out 3 fold, `--uncertainty twin_gbm`). Her tahmin için iki
+sayı üretilir:
+
+* **beklenen hata:** E[TVD(tahmin, gerçek)];
+* **%90 üst sınır:** run'ların ~%90'ında gerçek hatanın aşmaması beklenen değer.
+
+Eğitim:
+
+* Hata modeli (gamma kayıplı GBM), eğitim cihazlarında **cihaz-dışı (out-of-fold)**
+  hatalarla eğitilir; yani hataları hiç görmediği bir cihazdaki gibi öğrenir.
+* Girdiler: run özellikleri ve "anlaşmazlık" özellikleri (tahminin twin'den ve
+  analitik düzeltmeden ne kadar uzaklaştığı, shot gürültüsü tabanı, entropi).
+* Üst sınır split-konformal yöntemle kalibre edilir.
+* Kullanıcıya gösterilecek 0–1 güvenilirlik skoru = taban / beklenen hata.
+
+| | specified | axis | incoherent | nonlocal |
+|---|---|---|---|---|
+| gerçek ortalama hata (twin_gbm) | 0.0384 | 0.0621 | 0.0340 | 0.0791 |
+| beklenen hata ortalaması | 0.0337 | 0.0587 | 0.0307 | 0.0759 |
+| sıralama (Spearman), öğrenilen skor | **0.76** | **0.86** | **0.75** | **0.85** |
+| sıralama, en iyi basit skor | 0.70 | 0.81 | 0.69 | 0.82 |
+| %90 sınırın kapsaması (tüm run'lar) | %88.7 | %90.4 | %89.0 | %90.0 |
+| kapsama, en kötü / en iyi cihaz | %65 / %100 | %62 / %100 | %62 / %100 | %69 / %100 |
+| en güvenilir %50'nin ortalama hatası | 0.0198 | 0.0220 | 0.0183 | 0.0280 |
+| aynısı, gerçek hataya göre ideal seçim | 0.0141 | 0.0165 | 0.0135 | 0.0201 |
+
+Basit skorlar: shot gürültüsü tabanı, tahminin gürültü seviyesi (ideal→tahmin TVD)
+ve twin ile twin_gbm arasındaki fark. Tabloda her senaryonun en iyisi verildi.
+
+* **Skor hataları doğru sıralıyor**, her senaryoda her basit skordan iyi.
+  Güvenilir bulunan yarının hatası, tümünün ortalamasının 1/2–1/3'ü; ideal seçime
+  yakın. Kullanıcı "bu tahmine güvenebilir miyim" sorusuna anlamlı bir cevap alıyor.
+* **Yanlış ailede de çalışıyor:** beklenen hata, senaryonun gerçek zorluğunu izliyor
+  (0.034 → 0.076). Anlaşmazlık özelliği en çok axis ve nonlocal'de işe yarıyor;
+  bunlar twin'in en çok yanıldığı senaryolar.
+* **%90 sınır, run'ların tamamında hedefi tutturuyor** (%89–90), yanlış ailede bile.
+* **Sınırlama — kapsama cihaz bazında garanti değil:** bazı cihazlarda %62–69'a
+  düşüyor (fake_santiago her senaryoda en düşük). Konformal garanti run'lar
+  üzerinden ortalamadır; bildirilen kalibrasyondan görünmeyen cihaza özgü sapma,
+  sınırı o cihazda aşıyor. Çözüm adayı: cihaz düzeyinde (grup) kalibrasyon. Daha
+  geniş ama cihaz başına da tutan bir sınır verir.
+
 ## KD-06 — Öğrenme modu (son faz)
 
 **Karar:** Platforma son fazda bir öğrenme modu eklenir: 6–8 kısa ders, her biri
