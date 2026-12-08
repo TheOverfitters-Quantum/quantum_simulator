@@ -42,6 +42,13 @@ from quant_core.metrics import tvd
 
 EDGE_FEATURES = ["bias", "log_err", "log_duration", "log_t1", "log_t2", "log_detuning"]
 PAIR_FEATURES = ["bias", "log_inv_detuning", "log_t1_x", "log_t2_c"]
+# Named subsets for the ablation study (KD-05): "const" ignores the calibration,
+# "minimal" keeps only the physically expected driver of each error.
+TWIN_FEATURE_SETS = {
+    "full": (tuple(EDGE_FEATURES), tuple(PAIR_FEATURES)),
+    "minimal": (("bias", "log_err"), ("bias", "log_inv_detuning")),
+    "const": (("bias",), ("bias",)),
+}
 THETA_MAX = 1.0
 PHI_MAX = 0.5
 
@@ -112,6 +119,7 @@ class LearnedTwin:
     max_evals: int = 600
     asymmetric_readout: bool = True
     saturation: bool = False
+    features: str = "full"         # key of TWIN_FEATURE_SETS
     cap_evals: int = 60            # saturation: stage 2, caps only
     polish_evals: int = 100        # saturation: stage 3, all parameters
     history: list = field(default_factory=list)
@@ -141,12 +149,21 @@ class LearnedTwin:
     def _device(self, view: RunView) -> _DeviceData:
         d = view.run.device_id
         if d not in self._dev:
-            self._dev[d] = _device_data(d, view.table, self.calibrations[d])
+            data = _device_data(d, view.table, self.calibrations[d])
+            edge_names, pair_names = self._feature_names()
+            data.edge_x = data.edge_x[:, [EDGE_FEATURES.index(n) for n in edge_names]]
+            data.pair_x = data.pair_x[:, [PAIR_FEATURES.index(n) for n in pair_names]]
+            self._dev[d] = data
         return self._dev[d]
+
+    def _feature_names(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        edge_names, pair_names = TWIN_FEATURE_SETS[self.features]
+        assert edge_names[0] == "bias" and pair_names[0] == "bias"
+        return edge_names, pair_names
 
     def _unpack(self, params: np.ndarray):
         """-> (w, v, log θ cap, log φ cap); caps are None without saturation."""
-        nw, nv = len(EDGE_FEATURES), len(PAIR_FEATURES)
+        nw, nv = (len(n) for n in self._feature_names())
         w, v = params[:nw], params[nw:nw + nv]
         if self.saturation:
             return w, v, params[nw + nv], params[nw + nv + 1]
@@ -219,9 +236,10 @@ class LearnedTwin:
             self.history.append(loss)
             return loss
 
-        x0 = np.zeros(len(EDGE_FEATURES) + len(PAIR_FEATURES))
+        edge_names, pair_names = self._feature_names()
+        x0 = np.zeros(len(edge_names) + len(pair_names))
         x0[0] = math.log(0.05)                       # tipik θ
-        x0[len(EDGE_FEATURES)] = math.log(0.01)      # tipik φ
+        x0[len(edge_names)] = math.log(0.01)         # tipik φ
 
         def powell(f, x, budget):
             return minimize(f, x, method="Powell", options={"maxfev": budget, "xtol": 1e-3, "ftol": 1e-5})
@@ -264,8 +282,8 @@ class LearnedTwin:
                 "phi_cap": min(PHI_MAX, float(np.exp(cap_p))),
             }
         return {
-            "theta": dict(zip(EDGE_FEATURES, map(float, w))),
-            "phi": dict(zip(PAIR_FEATURES, map(float, v))),
+            "theta": dict(zip(self._feature_names()[0], map(float, w))),
+            "phi": dict(zip(self._feature_names()[1], map(float, v))),
             **caps,
             "objective_evals": len(self.history),
             "train_tvd": getattr(self, "train_tvd_", None),
