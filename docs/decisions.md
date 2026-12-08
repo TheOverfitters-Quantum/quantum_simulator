@@ -397,6 +397,57 @@ kırpıldığı halde twin'in yasası log-doğrusal olduğu için bu bekleniyord
   büyük hatalar görülürse yeniden denenmeli; o zaman türevli optimizasyon (ör.
   diferansiyellenebilir simülasyon) daha uygun olur.
 
+**9. deneme — ablation** (`python -m app.ml.ablation`; 18 cihaz, leave-device-out
+3 fold; `specified` ve `axis` veri setleri).
+
+*Twin yasası* (ortalama TVD):
+
+| Özellik kümesi | θ'yı belirleyen | φ'yi belirleyen | specified | axis |
+|---|---|---|---|---|
+| `const` | yalnızca sabit | yalnızca sabit | 0.0481 | 0.0782 |
+| `minimal` | sabit + CX hatası | sabit + 1/frekans farkı | **0.0367** | **0.0748** |
+| `full` (varsayılan) | + süre, T1, T2, frekans farkı | + T1, T2 | 0.0375 | 0.0754 |
+| kâhin (karşılaştırma) | | | 0.0365 | 0.0363 |
+
+* **Kalibrasyona bağlılık şart:** sabit yasa (her kuplöre aynı θ) doğru ailede
+  0.048'e çıkıyor. Kazancın büyük kısmı, hatanın kuplörden kuplöre bildirilen
+  kalibrasyonla değişmesinden geliyor.
+* **Asgari yasa tam yasadan biraz iyi** (−0.0008 ve −0.0006) ve doğru ailede kâhinle
+  aynı (0.0367'ye karşı 0.0365). Ek özellikler gürültü katıyor, Powell'ın işini de
+  zorlaştırıyor.
+* **Uyarı:** sentetik referansta θ yalnızca CX hatasına, φ yalnızca frekans farkına
+  bağlı; asgari kümenin avantajı kısmen bundan geliyor. Bu bağımlılıklar fiziksel
+  olarak beklenenler, ama gerçek bir cihazda başka etkenler de olabilir. Varsayılan
+  `full` kalıyor; `minimal` daha yorumlanabilir bir seçenek olarak duruyor.
+
+*Düzeltme özellikleri:* her seferinde bir grup çıkarılıyor; Δ = TVD artışı.
+Pozitif Δ, grubun işe yaradığı anlamına geliyor.
+
+| Grup | GBM, specified | GBM, axis | twin_gbm, specified | twin_gbm, axis |
+|---|---|---|---|---|
+| (hepsi, TVD) | 0.0742 | 0.0736 | 0.0385 | 0.0620 |
+| çıktı olasılıkları | **+0.0139** | **+0.0166** | −0.0003 | **+0.0094** |
+| devre yapısı | +0.0019 | +0.0016 | +0.0000 | +0.0007 |
+| koherent vekiller | +0.0017 | +0.0013 | −0.0001 | +0.0002 |
+| önsel özeti | +0.0003 | +0.0008 | −0.0000 | −0.0000 |
+| readout kalibrasyonu | +0.0004 | −0.0005 | +0.0001 | −0.0002 |
+| kapı kalibrasyonu | +0.0002 | −0.0007 | −0.0006 | −0.0006 |
+| çıktı-qubit kalibrasyonu | −0.0003 | −0.0007 | −0.0001 | −0.0005 |
+
+* **En önemli bilgi, her bitstring'in mevcut olasılıkları.** Bunlar olmadan GBM
+  düzeltme yapamıyor; twin_gbm de yanlış ailede twin'in hatasını düzeltemiyor.
+* **Devre yapısı ve koherent vekiller** tek başına GBM'e anlamlı katkı veriyor.
+  twin_gbm'de katkıları sıfıra yakın, çünkü bu bilgiyi zaten twin taşıyor.
+* **Doğru ailede twin_gbm'in artığı için hiçbir grup önemli değil:** öğrenilecek
+  artık yok; 5. denemedeki "twin_gbm doğru ailede twin kadar iyi" sonucuyla tutarlı.
+* **Kalibrasyon özetleri (kapı, readout, çıktı-qubit) yeni cihaza katkı vermiyor;
+  çıkarılınca hata biraz düşüyor** (≤ 0.0007). Leave-device-out bölmede model bu
+  özelliklerle eğitim cihazlarını ezberlemeye yatkın. Kalibrasyon bilgisi zaten
+  twin ve analitik readout düzeltmesi üzerinden giriyor.
+* **Gürültü düzeyi:** ~0.0005'in altındaki farklar fold gürültüsü içinde. Daha
+  sade bir özellik kümesinin getireceği kazanç bu düzeyde olduğu için özellik
+  kümesi değiştirilmedi.
+
 ## KD-06 — Öğrenme modu (son faz)
 
 **Karar:** Platforma son fazda bir öğrenme modu eklenir: 6–8 kısa ders, her biri

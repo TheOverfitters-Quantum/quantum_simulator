@@ -38,9 +38,19 @@ class CorrectionModel:
     seed: int = 0
     params: dict = field(default_factory=dict)
     feature_names: list[str] = field(default_factory=lambda: list(FEATURE_NAMES))
+    drop: tuple[str, ...] = ()     # feature names left out (ablation study)
+
+    def _x(self, X: np.ndarray) -> np.ndarray:
+        if not self.drop:
+            return X
+        unknown = set(self.drop) - set(self.feature_names)
+        if unknown:
+            raise ValueError(f"Unknown features: {sorted(unknown)}")
+        return X[:, [i for i, n in enumerate(self.feature_names) if n not in self.drop]]
 
     def fit(self, views: list[RunView]) -> "CorrectionModel":
         X, y, idx = outcome_matrix(views)
+        X = self._x(X)
         # Büyük olasılıklı bitstring'ler TVD'ye daha çok katkı yapar.
         w = np.concatenate(
             [np.maximum(np.exp(v.outcome_features[:, 1]), np.exp(v.outcome_features[:, 0])) for v in views]
@@ -50,7 +60,7 @@ class CorrectionModel:
 
     def predict(self, views: list[RunView]) -> list[Distribution]:
         X, _, idx = outcome_matrix(views)
-        pred = self.model_.predict(X)
+        pred = self.model_.predict(self._x(X))
         return [views[i].distribution_from_log_ratio(pred[idx == i]) for i in range(len(views))]
 
 

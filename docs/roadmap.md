@@ -41,7 +41,7 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Öğrenilmiş gürültü modeli (simülasyon döngüde, `twin`) — model–tavan farkını kapatma
 - [x] Yanlış tanımlanmış hata ailesine dayanıklılık (referans farklı bir yasayla üretilince; `--scenario`)
 - [x] Twin + GBM/GNN artık düzeltmesi
-- [ ] Ablation (özellik grupları)
+- [x] Ablation: özellik grupları ve twin yasası (`python -m app.ml.ablation`, KD-05 9. deneme)
 - [x] Belirsizlik ve güvenilirlik skoru (FR-10): beklenen hata + konformal %90 sınır (`--uncertainty`)
 - [x] Cihaz düzeyinde (grup) konformal kapsama
 - [ ] Model registry ve yayımlama akışı (FR-15)
