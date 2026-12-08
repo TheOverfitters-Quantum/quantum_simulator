@@ -243,13 +243,15 @@ def build_views(dataset) -> list[RunView]:
     return [build_view(r, tables[r.device_id]) for r in dataset.runs]
 
 
-def outcome_matrix(views: list[RunView]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Satır = (run, aday bitstring). Döner: X, y, satırın ait olduğu view indeksi."""
+def outcome_matrix(views: list[RunView], with_target: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Satır = (run, aday bitstring). Döner: X, y, satırın ait olduğu view indeksi.
+
+    ``with_target=False`` at prediction time: there is no reference, y is zeros."""
     xs, ys, idx = [], [], []
     for i, v in enumerate(views):
         m = len(v.candidates)
         xs.append(np.hstack([np.repeat(v.run_features[None, :], m, axis=0), v.outcome_features]))
-        ys.append(v.target())
+        ys.append(v.target() if with_target else np.zeros(m))
         idx.append(np.full(m, i))
     return np.vstack(xs), np.concatenate(ys), np.concatenate(idx)
 

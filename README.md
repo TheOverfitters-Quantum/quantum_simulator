@@ -31,9 +31,14 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 | `GET /circuits` | Kaydedilmiş devre geçmişi |
 | `GET /calibration/backends` | Kullanılabilir cihazlar ve qubit sayıları (68 IBM fake backend, 1–156 qubit) |
 | `GET /calibration/snapshot/{device_id}` | Cihazın kalibrasyon snapshot'ı: özet; `?include_details=true` ile qubit ve kapı bazlı değerler |
+| `POST /models`, `GET /models`, `GET /models/{id}` | Model registry: eğitilmiş paketi taslak olarak kaydet, listele (FR-15) |
+| `POST /models/{id}/publish`, `POST /models/{id}/archive` | Yayımlama akışı ve kalite kapısı; eski sürümü yeniden yayımlamak geri dönüştür |
+| `GET /models/published/{name}` | Bir modelin yayımlanmış sürümü |
 
-Henüz API'de yok: simülasyon uçları ve job kuyruğu, ML tahmini (FR-09/10), rapor
-(FR-12), web arayüzü. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
+Henüz API'de yok: simülasyon uçları ve job kuyruğu, ML tahmin ucu (FR-09/10; tahmin
+şimdilik model paketiyle komut satırından yapılıyor, aşağıda), rapor (FR-12), web
+arayüzü. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
+açılmalı. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
 seti üretici üzerinden kullanılıyor (aşağıda). Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
 
 ## Hızlı başlangıç (Profil 1 — Geliştirme)
@@ -92,9 +97,34 @@ python -m app.ml.evaluate --data ../../data/datasets/v1 --split device \
 | `gnn` | devre DAG'ı üzerinde GNN; `gnn − mlp` = devre yapısının katkısı |
 | `gnn_gbm` | hibrit: GNN, GBM'in kaçırdığını öğrenir |
 | `twin` | öğrenilmiş gürültü modeli: hata parametrelerini bildirilen kalibrasyondan tahmin eder, dağılımı Qiskit Aer hesaplar |
+| `twin_gbm` | **önerilen yöntem**: twin'in tahmini üstüne GBM artık düzeltmesi (KD-05, 5. deneme); `twin_gnn` aynısı GNN ile |
 | `oracle` | model değil: gizli çarpan ve drift dışındaki her şeyi bilen tavan (`--oracle`) |
 
 `floor` sütunu, referans da sonlu shot'la örneklendiği için ulaşılabilecek en düşük TVD'dir.
+
+`--uncertainty twin_gbm` her tahmin için beklenen hata ve %90 üst sınır da hesaplar
+(FR-10). Ablation: `python -m app.ml.ablation --data …`.
+
+## Model paketi ve registry (FR-15)
+
+```bash
+cd services/worker
+# eğit (çapraz doğrulama metrikleriyle) ve paketi yaz
+python -m app.ml.registry train --data ../../data/datasets/v1 --store ../../data/models --cv-folds 3
+# paketle tahmin: dağılım, beklenen hata, %90 sınırlar, güvenilirlik skoru
+python -m app.ml.registry predict --bundle ../../data/models/<bundle_id> --qasm bell.qasm --device fake_manila
+# API'deki registry'ye taslak olarak kaydet, sonra yayımla
+python -m app.ml.registry register --bundle ../../data/models/<bundle_id> --api http://localhost:8000
+curl -X POST http://localhost:8000/models/<id>/publish
+```
+
+Paket = `model.pkl` (twin + GBM artığı + belirsizlik modeli) + `metadata.json`
+(veri seti sha256'ları, ayarlar, kütüphane sürümleri, git commit, CV metrikleri).
+Yükleme öncesinde `model.pkl`'nin sha256'sı doğrulanır. Kalite kapısı:
+- metrikleri olmayan sürüm yayımlanmaz;
+- aynı veri setinde yayımlanmış sürümden kötü olan sürüm yayımlanmaz.
+
+İkisi de `force` ile aşılabilir. Ayrıntı: KD-08.
 
 ## Testler
 

@@ -14,11 +14,13 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -184,3 +186,48 @@ class AnalysisSession(Base):
     circuit = relationship("Circuit")
     calibration_snapshot = relationship("CalibrationSnapshot")
     transpilation = relationship("CircuitTranspilation")
+
+
+MODEL_STATUSES = ("draft", "published", "archived")
+
+
+class ModelVersion(Base):
+    """ModelSürümü (FR-15): one registered model bundle and its publishing state.
+
+    The bundle (fitted model + metadata.json) stays in the model store; this row keeps
+    where it is (``artifact_uri``), its hash (checked before loading), what it was
+    trained on, with which code, and how it scored. ``version`` counts up per ``name``.
+
+    Lifecycle: draft → published → archived. At most one published version per name
+    (partial unique index); publishing another archives the current one, and
+    re-publishing an archived version is a rollback.
+    """
+
+    __tablename__ = "model_versions"
+    __table_args__ = (
+        UniqueConstraint("name", "version"),
+        Index(
+            "uq_model_versions_one_published",
+            "name",
+            unique=True,
+            postgresql_where=text("status = 'published'"),
+            sqlite_where=text("status = 'published'"),
+        ),
+    )
+
+    id = _id_column()
+    name = Column(String, nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    bundle_id = Column(String, nullable=False, unique=True)
+    status = Column(String, nullable=False, default="draft")
+    artifact_uri = Column(Text, nullable=False)
+    artifact_sha256 = Column(String(64), nullable=False)
+    configuration = Column(JSONType, nullable=False)
+    training = Column(JSONType, nullable=False)
+    metrics = Column(JSONType, nullable=False)
+    versions = Column(JSONType, nullable=False)
+    code = Column(JSONType, nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    published_at = Column(DateTime(timezone=True), nullable=True)
+    archived_at = Column(DateTime(timezone=True), nullable=True)

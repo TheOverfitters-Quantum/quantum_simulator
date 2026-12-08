@@ -129,12 +129,10 @@ class LearnedTwin:
     def _transpiled(self, circuit_id: str, device_id: str):
         key = (circuit_id, device_id)
         if key not in self._tcache:
-            from qiskit import qasm3
-
             from quant_core.calibration import get_backend
-            from quant_core.circuits import transpile_for_device
+            from quant_core.circuits import parse_qasm, transpile_for_device
 
-            qc = qasm3.loads(self.circuits_qasm[circuit_id])
+            qc = parse_qasm(self.circuits_qasm[circuit_id])  # OpenQASM 3 or 2
             self._tcache[key] = transpile_for_device(qc, get_backend(device_id)).circuit
         return self._tcache[key]
 

@@ -153,6 +153,34 @@ class UncertaintyModel:
         )
 
 
+def fit_from_out_of_fold(originals, consumed, factory, seed: int = 0, alpha: float = 0.1) -> UncertaintyModel:
+    """Train the uncertainty model for the model built by ``factory``.
+
+    ``consumed``: the views that model trains on (e.g. rebased on the twin);
+    ``originals``: the same runs as plain views (their ``fix`` is the analytic fix).
+    """
+    oof = out_of_fold(consumed, factory)
+    X = np.vstack([features(v, p, o.fix) for v, p, o in zip(consumed, oof, originals)])
+    errors = np.array([tvd(p, v.run.reference) for p, v in zip(oof, consumed)])
+    groups = np.array([v.run.device_id for v in consumed])
+    return UncertaintyModel(seed=seed, alpha=alpha).fit(X, errors, groups)
+
+
+def score(model: UncertaintyModel, originals, consumed, preds) -> dict[str, np.ndarray]:
+    """Uncertainty of ``preds`` (predictions for ``consumed``)."""
+    X = np.vstack([features(v, p, o.fix) for v, p, o in zip(consumed, preds, originals)])
+    expected, upper, upper_device = model.predict_bounds(X)
+    floor = X[:, len(RUN_FEATURES) + DISAGREEMENT_FEATURES.index("floor_pred")]
+    return {
+        "X": X,
+        "expected": expected,
+        "upper": upper,
+        "upper_device": upper_device,
+        "floor": floor,
+        "reliability": reliability(expected, floor),
+    }
+
+
 def reliability(expected: np.ndarray, floor: np.ndarray) -> np.ndarray:
     """1 at the shot-noise floor, ~0.5 when the expected error is twice the floor."""
     return np.clip(np.asarray(floor) / np.maximum(expected, 1e-9), 0.0, 1.0)
