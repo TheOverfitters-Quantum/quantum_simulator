@@ -34,12 +34,11 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 | `POST /models`, `GET /models`, `GET /models/{id}` | Model registry: eğitilmiş paketi taslak olarak kaydet, listele (FR-15) |
 | `POST /models/{id}/publish`, `POST /models/{id}/archive` | Yayımlama akışı ve kalite kapısı; eski sürümü yeniden yayımlamak geri dönüştür |
 | `GET /models/published/{name}` | Bir modelin yayımlanmış sürümü |
-| `POST /simulations` | Bir analiz oturumu için ideal ve/veya baseline simülasyonu kuyruğa koyar (202) |
+| `POST /simulations` | Bir analiz oturumu için iş başlatır (202): `ideal`, `baseline` ve/veya `prediction` (ML tahmini + belirsizlik, FR-09/10) |
 | `GET /simulations`, `GET /simulations/{id}` | İş durumu: queued → running → succeeded / failed; metrikler |
-| `GET /simulations/{id}/result` | Dağılımlar (nesne deposundan, hash kontrollü) ve metrikler (FR-11) |
+| `GET /simulations/{id}/result` | Dağılımlar (nesne deposundan, hash kontrollü) ve metrikler (FR-11); tahminde beklenen hata, %90 sınırlar, güvenilirlik |
 
-Henüz API'de yok: ML tahmin ucu (FR-09/10; tahmin şimdilik model paketiyle komut
-satırından yapılıyor, aşağıda), rapor (FR-12), web arayüzü. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
+Henüz API'de yok: rapor ve dışa aktarma (FR-12, FR-17), web arayüzü. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
 açılmalı. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
 seti üretici üzerinden kullanılıyor (aşağıda). Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
 
@@ -116,7 +115,8 @@ python -m app.ml.registry train --data ../../data/datasets/v1 --store ../../data
 # paketle tahmin: dağılım, beklenen hata, %90 sınırlar, güvenilirlik skoru
 python -m app.ml.registry predict --bundle ../../data/models/<bundle_id> --qasm bell.qasm --device fake_manila
 # API'deki registry'ye taslak olarak kaydet, sonra yayımla
-python -m app.ml.registry register --bundle ../../data/models/<bundle_id> --api http://localhost:8000
+# (--upload: paketi önce nesne deposuna yükler; worker başka makinede/konteynerdeyse gerekli)
+python -m app.ml.registry register --upload --bundle ../../data/models/<bundle_id> --api http://localhost:8000
 curl -X POST http://localhost:8000/models/<id>/publish
 ```
 
@@ -134,9 +134,9 @@ Yükleme öncesinde `model.pkl`'nin sha256'sı doğrulanır. Kalite kapısı:
 # 1) devreyi doğrula → analysis_session_id
 curl -X POST localhost:8000/circuits/validate -H 'Content-Type: application/json' \
   -d '{"qasm": "...", "device_id": "fake_kolkata"}'
-# 2) simülasyonu başlat → iş kimliği (202, status=queued)
+# 2) işi başlat → iş kimliği (202, status=queued); prediction yayımlanmış modeli kullanır
 curl -X POST localhost:8000/simulations -H 'Content-Type: application/json' \
-  -d '{"analysis_session_id": "<id>", "kinds": ["ideal", "baseline"], "shots": 4096}'
+  -d '{"analysis_session_id": "<id>", "kinds": ["ideal", "baseline", "prediction"], "shots": 4096}'
 # 3) durumu izle, bitince sonucu al
 curl localhost:8000/simulations/<job_id>
 curl localhost:8000/simulations/<job_id>/result

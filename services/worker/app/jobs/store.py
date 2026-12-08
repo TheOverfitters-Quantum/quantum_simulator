@@ -31,6 +31,7 @@ class JobContext:
     optimization_level: int
     seed_transpiler: int
     initial_layout: list[int]
+    model_version_id: Optional[str] = None
 
 
 class JobStore:
@@ -44,7 +45,8 @@ class JobStore:
             cols = [Column(c, Uuid(as_uuid=False), primary_key=(c == "id")) for c in uuid_columns]
             return Table(name, md, *cols, autoload_with=engine, extend_existing=True)
 
-        self.jobs = reflect("simulation_jobs", "id", "analysis_session_id")
+        self.jobs = reflect("simulation_jobs", "id", "analysis_session_id", "model_version_id")
+        self.model_versions = reflect("model_versions", "id")
         self.sessions = reflect("analysis_sessions", "id", "circuit_id", "calibration_snapshot_id", "transpilation_id")
         self.circuits = reflect("circuits", "id")
         self.transpilations = reflect("circuit_transpilations", "id", "circuit_id", "calibration_snapshot_id")
@@ -76,7 +78,8 @@ class JobStore:
         j, s, c, t = self.jobs, self.sessions, self.circuits, self.transpilations
         q = (
             select(j.c.id, j.c.attempts, j.c.max_attempts, j.c.kinds, j.c.shots, j.c.seed, s.c.device_id,
-                   c.c.qasm_text, t.c.optimization_level, t.c.seed_transpiler, t.c.initial_layout)
+                   c.c.qasm_text, t.c.optimization_level, t.c.seed_transpiler, t.c.initial_layout,
+                   j.c.model_version_id)
             .select_from(j.join(s, j.c.analysis_session_id == s.c.id)
                          .join(c, s.c.circuit_id == c.c.id)
                          .join(t, s.c.transpilation_id == t.c.id))
@@ -85,7 +88,8 @@ class JobStore:
         with self.engine.connect() as conn:
             r = conn.execute(q).one()
         return JobContext(str(r.id), r.attempts, r.max_attempts, list(r.kinds), r.shots, r.seed, r.device_id,
-                          r.qasm_text, r.optimization_level, r.seed_transpiler, list(r.initial_layout))
+                          r.qasm_text, r.optimization_level, r.seed_transpiler, list(r.initial_layout),
+                          str(r.model_version_id) if r.model_version_id else None)
 
     # --- endings ------------------------------------------------------------
 

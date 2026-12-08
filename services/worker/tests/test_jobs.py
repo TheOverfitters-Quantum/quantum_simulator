@@ -228,3 +228,68 @@ def test_idle_poll_timeouts_are_not_errors():
             raise RedisTimeout("Timeout reading from socket")
 
     assert JobQueue(Slow()).pop(timeout=0.1) is None
+
+
+
+# --- prediction jobs (FR-09/10) ------------------------------------------------
+
+
+_versions = iter(range(1, 1000))
+
+
+def register_model(jobs: JobStore, bundle, sha=None, uri=None) -> str:
+    import uuid
+
+    from app.ml import registry as R
+
+    meta = R.read_metadata(bundle)
+    mv_id = str(uuid.uuid4())
+    with jobs.engine.begin() as conn:
+        conn.execute(insert(jobs.model_versions).values(
+            id=mv_id, name="twin_gbm", version=next(_versions), bundle_id=f"{meta['bundle_id']}-{mv_id[:8]}",
+            status="archived", artifact_uri=uri or bundle.resolve().as_uri(),
+            artifact_sha256=sha or meta["files"]["model.pkl"]["sha256"],
+            configuration={}, training={}, metrics={}, versions={}, code={}, created_at=utcnow()))
+    return mv_id
+
+
+def test_prediction_job(env, bundle):
+    from app.ml import registry as R
+
+    jobs, queue, store, sid, _ = env
+    # the bundle is read from the object store, as on a separate worker machine
+    uri = R.upload_bundle(bundle, store)
+    mv_id = register_model(jobs, bundle, uri=uri)
+    w = worker(env)
+    loads = []
+    original = w.models.get
+    w.models.get = lambda v: (loads.append(v), original(v))[1]
+
+    ids = []
+    for kinds in (("baseline", "ideal", "prediction"), ("prediction",)):
+        job_id = new_job(jobs, sid, kinds=kinds, model_version_id=mv_id)
+        queue.push(job_id)
+        assert w.run_once(timeout=1) == job_id
+        ids.append(job_id)
+    row = jobs.status(ids[0])
+    assert row["status"] == "succeeded", row["error_message"]
+    assert set(row["results"]) == {"ideal", "baseline", "prediction"}
+    pred = get_json(store, row["results"]["prediction"]["key"], row["results"]["prediction"]["sha256"])
+    assert abs(sum(pred["probs"].values()) - 1) < 1e-6
+    m = row["metrics"]
+    assert 0 < m["prediction"]["expected_error_tvd"] <= m["prediction"]["upper_bound_tvd"]
+    assert 0 <= m["prediction"]["reliability"] <= 1 and m["prediction"]["model_shots"] == 1024
+    assert {"prediction_vs_baseline", "prediction_vs_ideal", "baseline_vs_ideal"} <= set(m)
+    assert row["info"]["model"]["id"] == mv_id
+    assert jobs.status(ids[1])["status"] == "succeeded"
+    assert len(w.models._cache) == 1 and len(loads) == 2  # loaded once, served twice
+
+
+def test_prediction_with_a_bad_bundle_fails_at_once(env, bundle):
+    jobs, queue, _, sid, _ = env
+    mv_id = register_model(jobs, bundle, sha="0" * 64)
+    job_id = new_job(jobs, sid, kinds=("prediction",), model_version_id=mv_id)
+    queue.push(job_id)
+    worker(env).run_once(timeout=1)
+    row = jobs.status(job_id)
+    assert (row["status"], row["error_code"], row["attempts"]) == ("failed", "MODEL_BUNDLE_INVALID", 1)

@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import io
 import json
 import pickle
 import platform
@@ -130,11 +131,18 @@ class Predictor:
 
     def predict(self, qasm: str, device_id: str) -> dict:
         run = self.make_run(qasm, device_id)
-        view = build_view(run, device_table(self.twin.calibrations[device_id]))
-        twin_pred = self.twin.predict([view])[0]
-        rebased = rebase_views([view], [twin_pred])
-        pred = self.residual.predict(rebased)[0]
-        sc = U.score(self.uncertainty, [view], rebased, [pred])
+        try:
+            view = build_view(run, device_table(self.twin.calibrations[device_id]))
+            twin_pred = self.twin.predict([view])[0]
+            rebased = rebase_views([view], [twin_pred])
+            pred = self.residual.predict(rebased)[0]
+            sc = U.score(self.uncertainty, [view], rebased, [pred])
+        finally:
+            # A long-lived worker keeps this object: forget the circuit (per-device
+            # caches stay, they are bounded by the number of devices).
+            self.twin.circuits_qasm.pop(run.circuit_id, None)
+            for key in [k for k in self.twin._tcache if k[0] == run.circuit_id]:
+                del self.twin._tcache[key]
         return {
             "device_id": device_id,
             "circuit_hash": run.circuit_id,
@@ -224,28 +232,76 @@ def read_metadata(bundle: Path) -> dict:
 def load_bundle(bundle: Path, expected_sha256: str | None = None) -> tuple[Predictor, dict]:
     """Verify the file hash (metadata, and the registry's record if given), then load."""
     bundle = Path(bundle)
+    return _load(read_metadata(bundle), (bundle / "model.pkl").read_bytes(), expected_sha256)
+
+
+def load_bundle_uri(uri: str, expected_sha256: str, store=None) -> tuple[Predictor, dict]:
+    """Load a registered bundle from its ``artifact_uri``.
+
+    ``file://`` is a bundle folder on this machine; ``s3://<bucket>/<prefix>`` is a
+    bundle uploaded with ``register --upload`` to the object store (``store``, from
+    ``quant_core.storage.open_store()`` if not given).
+    """
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(uri)
+    if parsed.scheme == "file":
+        return load_bundle(Path(unquote(parsed.path)), expected_sha256)
+    if parsed.scheme == "s3":
+        from quant_core.storage import open_store
+
+        store = store or open_store()
+        if getattr(store, "bucket", parsed.netloc) != parsed.netloc:
+            raise BundleError(f"Bundle is in bucket {parsed.netloc!r}, the store uses {store.bucket!r}.")
+        prefix = parsed.path.strip("/")
+        meta = json.loads(store.get_bytes(f"{prefix}/metadata.json"))
+        return _load(meta, store.get_bytes(f"{prefix}/model.pkl"), expected_sha256)
+    raise BundleError(f"Unsupported artifact URI: {uri}")
+
+
+def upload_bundle(bundle: Path, store) -> str:
+    """Copy a bundle to the object store (``models/<bundle_id>/``); returns its URI."""
+    bundle = Path(bundle)
     meta = read_metadata(bundle)
+    prefix = f"models/{meta['bundle_id']}"
+    ref = store.put_bytes(f"{prefix}/model.pkl", (bundle / "model.pkl").read_bytes())
+    if ref.sha256 != meta["files"]["model.pkl"]["sha256"]:
+        raise BundleError("model.pkl does not match its metadata (sha256).")
+    store.put_bytes(f"{prefix}/metadata.json", (bundle / "metadata.json").read_bytes(), "application/json")
+    return ref.uri.rsplit("/", 1)[0]  # the bundle's folder / prefix
+
+
+class _BundleUnpickler(pickle.Unpickler):
+    """Bundles trained with ``python -m app.ml.registry`` before the fix below pickled
+    the Predictor as ``__main__.Predictor``; resolve that to this module."""
+
+    def find_class(self, module, name):
+        if module == "__main__":
+            module = __name__ if __name__ != "__main__" else "app.ml.registry"
+        return super().find_class(module, name)
+
+
+def _load(meta: dict, blob: bytes, expected_sha256: str | None) -> tuple[Predictor, dict]:
     if meta.get("bundle_format_version") != BUNDLE_FORMAT_VERSION:
         raise BundleError(f"Unsupported bundle format {meta.get('bundle_format_version')}.")
-    blob = (bundle / "model.pkl").read_bytes()
     sha = _sha256_bytes(blob)
     if sha != meta["files"]["model.pkl"]["sha256"]:
         raise BundleError("model.pkl does not match its metadata (sha256).")
     if expected_sha256 is not None and sha != expected_sha256:
         raise BundleError("model.pkl does not match the registry record (sha256).")
-    predictor = pickle.loads(blob)  # noqa: S301 — hash-verified bundle produced by this system
+    predictor = _BundleUnpickler(io.BytesIO(blob)).load()  # noqa: S301 — hash-verified, made by this system
     if not isinstance(predictor, Predictor):
         raise BundleError("model.pkl does not contain a Predictor.")
     return predictor, meta
 
 
-def registration_payload(bundle: Path) -> dict:
-    """Body of ``POST /models`` for this bundle."""
+def registration_payload(bundle: Path, artifact_uri: str | None = None) -> dict:
+    """Body of ``POST /models`` for this bundle (by default it stays in its local folder)."""
     meta = read_metadata(bundle)
     return {
         "name": meta["name"],
         "bundle_id": meta["bundle_id"],
-        "artifact_uri": Path(bundle).resolve().as_uri(),
+        "artifact_uri": artifact_uri or Path(bundle).resolve().as_uri(),
         "artifact_sha256": meta["files"]["model.pkl"]["sha256"],
         "configuration": meta["model"],
         "training": meta["training"],
@@ -302,7 +358,13 @@ def _cmd_predict(a) -> None:
 
 
 def _cmd_register(a) -> None:
-    body = json.dumps(registration_payload(a.bundle)).encode("utf-8")
+    uri = None
+    if a.upload:
+        from quant_core.storage import open_store
+
+        uri = upload_bundle(a.bundle, open_store())
+        print(f"Paket nesne deposuna yüklendi: {uri}", file=sys.stderr)
+    body = json.dumps(registration_payload(a.bundle, uri)).encode("utf-8")
     req = urllib.request.Request(
         a.api.rstrip("/") + "/models", data=body, method="POST",
         headers={"Content-Type": "application/json"},
@@ -334,10 +396,16 @@ def main(argv: list[str] | None = None) -> None:
     r = sub.add_parser("register", help="paketi API'deki registry'ye kaydet (taslak olarak)")
     r.add_argument("--bundle", required=True, type=Path)
     r.add_argument("--api", required=True, help="ör. http://localhost:8000")
+    r.add_argument("--upload", action="store_true",
+                   help="önce nesne deposuna yükle (OBJECT_STORE_*); worker başka makinedeyse gerekli")
     r.set_defaults(func=_cmd_register)
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
     a.func(a)
 
 
 if __name__ == "__main__":
-    main()
+    # Run the importable module rather than this __main__ copy, so that a pickled
+    # Predictor is app.ml.registry.Predictor and loads in any process (the worker).
+    from app.ml import registry as _registry
+
+    _registry.main()

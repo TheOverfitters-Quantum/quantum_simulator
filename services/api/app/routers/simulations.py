@@ -1,10 +1,11 @@
-"""SS-06 simulation jobs over the queue (SS-10): ideal and baseline (FR-07, FR-08).
+"""SS-06/SS-07 jobs over the queue (SS-10): ideal, baseline and ML prediction (FR-07..FR-10).
 
 POST starts a job and answers 202 at once; the worker runs it. GET polls the status;
 ``/result`` returns the distributions from the object store (hash-checked) and the
 metrics (FR-11) once the job has succeeded.
 """
 import hashlib
+import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -19,6 +20,9 @@ from quant_core import storage
 
 router = APIRouter(prefix="/simulations", tags=["simulations"])
 
+# The model that answers prediction jobs unless the request pins a version (KD-08).
+PREDICTION_MODEL_NAME = os.environ.get("PREDICTION_MODEL_NAME", "twin_gbm")
+
 
 def _error(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
@@ -26,6 +30,29 @@ def _error(status: int, code: str, message: str) -> HTTPException:
 
 def default_seed(session_id: str) -> int:
     return int(hashlib.sha256(f"simulation:{session_id}".encode()).hexdigest()[:8], 16) & 0x7FFFFFFF
+
+
+def published_model(db: Session, name: str = PREDICTION_MODEL_NAME) -> Optional[models.ModelVersion]:
+    return (db.query(models.ModelVersion)
+            .filter(models.ModelVersion.name == name, models.ModelVersion.status == "published").first())
+
+
+def _pin_model(db: Session, payload: SimulationRequest) -> Optional[str]:
+    if "prediction" not in payload.kinds:
+        if payload.model_version_id:
+            raise _error(422, "MODEL_WITHOUT_PREDICTION", "model_version_id needs the 'prediction' kind")
+        return None
+    if payload.model_version_id:
+        mv = db.get(models.ModelVersion, payload.model_version_id)
+        if mv is None:
+            raise _error(404, "MODEL_NOT_FOUND", f"No model version {payload.model_version_id}")
+        if mv.status == "draft":
+            raise _error(409, "MODEL_IS_DRAFT", "Draft versions have not passed the quality gate; publish first")
+        return mv.id
+    mv = published_model(db)
+    if mv is None:
+        raise _error(409, "NO_PUBLISHED_MODEL", f"No published version of {PREDICTION_MODEL_NAME!r}")
+    return mv.id
 
 
 def _get(db: Session, job_id: str) -> models.SimulationJob:
@@ -41,9 +68,11 @@ def start_simulation(
 ):
     if db.get(models.AnalysisSession, payload.analysis_session_id) is None:
         raise _error(404, "SESSION_NOT_FOUND", f"No analysis session {payload.analysis_session_id}")
+    model_version_id = _pin_model(db, payload)
     job = models.SimulationJob(
         analysis_session_id=payload.analysis_session_id,
         kinds=sorted(set(payload.kinds)),
+        model_version_id=model_version_id,
         shots=payload.shots,
         seed=payload.seed if payload.seed is not None else default_seed(payload.analysis_session_id),
         status="queued", attempts=0, max_attempts=3,
@@ -94,5 +123,6 @@ def get_simulation_result(
             raise _error(500, "RESULT_CORRUPTED", f"Stored {kind} distribution failed its hash check")
     return SimulationResult(
         job_id=job.id, analysis_session_id=job.analysis_session_id,
-        device_id=job.analysis_session.device_id, distributions=distributions, metrics=job.metrics or {},
+        device_id=job.analysis_session.device_id, model_version_id=job.model_version_id,
+        distributions=distributions, metrics=job.metrics or {},
     )

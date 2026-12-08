@@ -233,12 +233,15 @@ class ModelVersion(Base):
     archived_at = Column(DateTime(timezone=True), nullable=True)
 
 
-SIMULATION_KINDS = ("ideal", "baseline")
+SIMULATION_KINDS = ("ideal", "baseline", "prediction")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed")
 
 
 class SimulationJob(Base):
-    """Simülasyonİşi (SS-10, FR-07/FR-08): one asynchronous simulation of an analysis session.
+    """Simülasyonİşi (SS-10, FR-07/08/09/10): one asynchronous job for an analysis session.
+
+    ``kinds`` says what to compute: ``ideal``, ``baseline`` and/or ``prediction`` (the
+    ML model; ``model_version_id`` pins the version, chosen when the job is created).
 
     This row is the source of truth for the job; Redis only carries its id to a worker.
     Lifecycle: queued → running → succeeded | failed. A worker claims a queued job with a
@@ -255,6 +258,7 @@ class SimulationJob(Base):
         Uuid(as_uuid=False), ForeignKey("analysis_sessions.id"), nullable=False, index=True
     )
     kinds = Column(JSONType, nullable=False)
+    model_version_id = Column(Uuid(as_uuid=False), ForeignKey("model_versions.id", name="fk_simulation_jobs_model_version_id"), nullable=True)
     shots = Column(Integer, nullable=False)
     seed = Column(Integer, nullable=False)
     status = Column(String, nullable=False, default="queued", index=True)
