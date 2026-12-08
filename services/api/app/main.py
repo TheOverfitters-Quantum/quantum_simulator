@@ -7,9 +7,13 @@ gerçek çalışma services/worker içinde yapılır.
 
 Şema, uygulama açılmadan önce ``alembic upgrade head`` ile kurulur (HLD 3.8.1).
 """
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
-from app.routers import calibration, circuits, models
+from app.db import get_db
+from app.jobs import get_queue, get_store
+from app.routers import calibration, circuits, models, simulations
 
 app = FastAPI(
     title="Kuantum Simülatör Platformu API",
@@ -25,16 +29,31 @@ def health() -> dict:
 
 
 @app.get("/readiness", tags=["ops"])
-def readiness() -> dict:
-    """DB, model registry ve zorunlu depolar kullanılabilir mi (HLD 3.7.5).
+def readiness(db=Depends(get_db), queue=Depends(get_queue), store=Depends(get_store)):
+    """Are the database, the job queue and the object store usable (HLD 3.7.5)? 503 if not.
 
-    TODO: Postgres / Redis / nesne deposu / aktif model kontrolü eklenecek (SS-10, SS-11).
+    Not checked yet: an active published model (comes with the prediction endpoint).
     """
-    return {"status": "not_implemented"}
+    checks = {}
+    try:
+        db.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception:  # noqa: BLE001
+        checks["database"] = "unavailable"
+    checks["queue"] = "ok" if queue.ping() else "unavailable"
+    try:
+        store.exists("readiness-probe")
+        checks["object_store"] = "ok"
+    except Exception:  # noqa: BLE001
+        checks["object_store"] = "unavailable"
+    ready = all(v == "ok" for v in checks.values())
+    return JSONResponse({"status": "ready" if ready else "not_ready", "checks": checks},
+                        status_code=200 if ready else 503)
 
 
 app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-01..FR-05)
 app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
 app.include_router(models.router)  # SS-11 — model registry ve yayımlama (FR-15)
-# TODO(SS-06/07): app.include_router(predictions.router) — simülasyon & ML tahmini
+app.include_router(simulations.router)  # SS-06/SS-10 — kuyruktaki ideal/baseline simülasyon
+# TODO(SS-07): app.include_router(predictions.router) — ML tahmini
 # TODO(SS-09): app.include_router(reports.router)        — metrik & rapor

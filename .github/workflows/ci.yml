@@ -10,12 +10,12 @@ jobs:
       - name: Bağımlılıklar
         run: |
           pip install -e "packages/quant_core[test]"
-          pip install -r services/api/requirements.txt httpx
+          pip install -r services/api/requirements.txt httpx fakeredis moto
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r services/worker/requirements.txt
       - name: quant_core testleri
         run: pytest packages/quant_core
       - name: API testleri (SQLite + Alembic migration'ları)
         run: pytest services/api
-      - name: Worker testleri (veri seti üretici)
+      - name: Worker testleri (veri seti, ML, iş kuyruğu)
         run: pytest services/worker

@@ -13,6 +13,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db import get_db
+from app.jobs import JobQueue, get_queue, get_store
+from quant_core.storage import LocalObjectStore
 from app.main import app
 
 API_DIR = Path(__file__).resolve().parents[1]
@@ -40,7 +42,19 @@ def session_factory(db_url):
 
 
 @pytest.fixture()
-def client(session_factory):
+def queue():
+    import fakeredis
+
+    return JobQueue(fakeredis.FakeRedis(decode_responses=True))
+
+
+@pytest.fixture()
+def store(tmp_path):
+    return LocalObjectStore(tmp_path / "objects")
+
+
+@pytest.fixture()
+def client(session_factory, queue, store):
     def _get_db():
         db = session_factory()
         try:
@@ -49,6 +63,8 @@ def client(session_factory):
             db.close()
 
     app.dependency_overrides[get_db] = _get_db
+    app.dependency_overrides[get_queue] = lambda: queue
+    app.dependency_overrides[get_store] = lambda: store
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

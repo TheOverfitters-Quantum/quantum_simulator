@@ -231,3 +231,45 @@ class ModelVersion(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     published_at = Column(DateTime(timezone=True), nullable=True)
     archived_at = Column(DateTime(timezone=True), nullable=True)
+
+
+SIMULATION_KINDS = ("ideal", "baseline")
+JOB_STATUSES = ("queued", "running", "succeeded", "failed")
+
+
+class SimulationJob(Base):
+    """Simülasyonİşi (SS-10, FR-07/FR-08): one asynchronous simulation of an analysis session.
+
+    This row is the source of truth for the job; Redis only carries its id to a worker.
+    Lifecycle: queued → running → succeeded | failed. A worker claims a queued job with a
+    conditional update (so a duplicate delivery runs nothing), holds a lease it renews by
+    heartbeat, and a job whose lease ran out goes back to the queue until
+    ``max_attempts``. Distributions go to the object store; ``results`` keeps their keys
+    and hashes, ``metrics`` the comparisons (FR-11).
+    """
+
+    __tablename__ = "simulation_jobs"
+
+    id = _id_column()
+    analysis_session_id = Column(
+        Uuid(as_uuid=False), ForeignKey("analysis_sessions.id"), nullable=False, index=True
+    )
+    kinds = Column(JSONType, nullable=False)
+    shots = Column(Integer, nullable=False)
+    seed = Column(Integer, nullable=False)
+    status = Column(String, nullable=False, default="queued", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    worker_id = Column(String, nullable=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    error_code = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
+    results = Column(JSONType, nullable=True)
+    metrics = Column(JSONType, nullable=True)
+    info = Column(JSONType, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    enqueued_at = Column(DateTime(timezone=True), nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+
+    analysis_session = relationship("AnalysisSession")

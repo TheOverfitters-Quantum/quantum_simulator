@@ -443,20 +443,57 @@ def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -
 # --- gürültülü çalıştırma ---------------------------------------------------
 
 
+# Above this many active qubits the density matrix (16·4^n bytes: 256 MB at 12, 64 GB
+# at 16) is never used; Aer's automatic choice would pick it whenever shots > 2^n.
+DENSITY_MATRIX_MAX_QUBITS = 12
+
+
+class SimulationTooLarge(Exception):
+    """The simulator cannot hold this circuit in memory; retrying will not help."""
+
+    code = "SIMULATION_TOO_LARGE"
+
+
+def active_qubit_count(circuit: QuantumCircuit) -> int:
+    return len({
+        circuit.find_bit(q).index
+        for instruction in circuit.data
+        if instruction.operation.name not in {"barrier", "delay"}
+        for q in instruction.qubits
+    })
+
+
+def aer_method(active_qubits: int) -> str:
+    return "automatic" if active_qubits <= DENSITY_MATRIX_MAX_QUBITS else "statevector"
+
+
 def run_noisy(
     transpiled: QuantumCircuit, noise_model, num_clbits: int, shots: int = DEFAULT_SHOTS, seed: int = 0
 ) -> Distribution:
     """Cihaza transpile edilmiş devreyi gürültü modeliyle örnekler.
 
     Aer, devrede kullanılmayan qubitleri simülasyondan çıkarır; 127 qubitlik bir
-    cihazda 5 qubitlik devre 5 qubit olarak simüle edilir.
+    cihazda 5 qubitlik devre 5 qubit olarak simüle edilir. Up to
+    ``DENSITY_MATRIX_MAX_QUBITS`` active qubits Aer chooses the method itself (as
+    when the datasets were made); above that it samples state-vector trajectories.
     """
+    from qiskit.exceptions import QiskitError
     from qiskit_aer import AerSimulator
 
-    result = AerSimulator(noise_model=noise_model).run(
+    active = active_qubit_count(transpiled)
+    method = aer_method(active)
+    result = AerSimulator(method=method, noise_model=noise_model).run(
         transpiled, shots=shots, seed_simulator=seed
     ).result()
-    return Distribution.from_counts(result.get_counts(), num_clbits)
+    try:
+        counts = result.get_counts()
+    except QiskitError as exc:
+        if "Insufficient memory" in str(exc):
+            raise SimulationTooLarge(
+                f"{active} active qubits do not fit in the simulator's memory ({method})."
+            ) from exc
+        raise
+    return Distribution.from_counts(counts, num_clbits)
 
 
 # --- kesin (örneklemesiz) gürültülü dağılım ---------------------------------

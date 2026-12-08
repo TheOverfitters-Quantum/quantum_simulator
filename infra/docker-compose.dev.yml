@@ -28,7 +28,7 @@ services:
       context: ..
       dockerfile: services/api/Dockerfile
     env_file: ../.env
-    depends_on: [postgres, redis]
+    depends_on: [postgres, redis, minio]
     ports: ["8000:8000"]
     volumes:
       - ../services/api/app:/app/app
@@ -44,7 +44,9 @@ services:
       context: ..
       dockerfile: services/worker/Dockerfile
     env_file: ../.env
-    depends_on: [postgres, redis, minio]
+    depends_on: [postgres, redis, minio, api]  # api runs the migrations
+    # SIGTERM: the current job finishes, then the worker exits.
+    stop_grace_period: 2m
 
 volumes:
   pgdata:
