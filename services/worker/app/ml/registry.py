@@ -1,0 +1,339 @@
+"""Model bundles for the registry (FR-15): train, save, load, predict, register.
+
+A **bundle** is one deployable predictor: the twin, the GBM residual on top of it
+(``twin_gbm``, the recommended method, KD-05) and the uncertainty model (FR-10). It
+is a directory::
+
+    <store>/<bundle_id>/
+        model.pkl       # the fitted objects
+        metadata.json   # what, from which data, with which code, how good; file hashes
+
+The API keeps one row per registered bundle (``model_versions``) and runs the
+publishing flow (draft → published → archived); the bundle itself stays in the
+store (a local directory now, an object store later, SS-11).
+
+``model.pkl`` is a pickle, and unpickling runs code. ``load_bundle`` therefore checks
+its sha256 against the metadata (and, when given, against the hash the registry
+recorded at registration) before loading. Only load bundles this system produced.
+
+Commands::
+
+    python -m app.ml.registry train --data D --store ../../data/models [--cv-folds 3]
+    python -m app.ml.registry predict --bundle ../../data/models/<id> --qasm bell.qasm --device fake_manila
+    python -m app.ml.registry register --bundle ../../data/models/<id> --api http://localhost:8000
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import json
+import pickle
+import platform
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+from importlib import metadata as importlib_metadata
+from pathlib import Path
+
+
+from app.ml import uncertainty as U
+from app.ml.data import Run, load_dataset
+from app.ml.features import build_view, build_views, device_table, rebase_views
+from app.ml.models import CorrectionModel
+from app.ml.twin import LearnedTwin
+
+BUNDLE_FORMAT_VERSION = "1"
+MODEL_KIND = "twin_gbm"
+
+
+class BundleError(ValueError):
+    pass
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def library_versions() -> dict[str, str]:
+    out = {"python": platform.python_version()}
+    for pkg in ("quant-core", "qiskit", "qiskit-aer", "scikit-learn", "numpy", "scipy"):
+        try:
+            out[pkg] = importlib_metadata.version(pkg)
+        except importlib_metadata.PackageNotFoundError:
+            out[pkg] = "unknown"
+    return out
+
+
+def _git_commit() -> str | None:
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+            cwd=Path(__file__).resolve().parent,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+# --- predictor ---------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Predictor:
+    """The fitted objects of a bundle, and prediction for one (circuit, device)."""
+
+    twin: LearnedTwin
+    residual: CorrectionModel
+    uncertainty: U.UncertaintyModel
+    shots: int                       # shots of the training baselines; inference matches it
+
+    def strip(self) -> "Predictor":
+        """Drop training data and caches before saving (the bundle holds no dataset)."""
+        t = self.twin
+        t.circuits_qasm, t.calibrations, t.history = {}, {}, []
+        t._tcache, t._nm, t._dev = {}, {}, {}
+        return self
+
+    def make_run(self, qasm: str, device_id: str) -> Run:
+        """Everything the model sees about a new run, computed as the dataset does."""
+        from quant_core import simulation as S
+        from quant_core.calibration import get_backend, get_snapshot
+        from quant_core.circuits import (
+            circuit_hash, extract_features, parse_qasm, physical_ops, require_measurement,
+            transpile_for_device,
+        )
+
+        qc = parse_qasm(qasm)
+        require_measurement(qc)
+        tr = transpile_for_device(qc, get_backend(device_id))
+        cid = circuit_hash(qasm)
+        transpile_info = {k: v for k, v in dataclasses.asdict(tr).items() if k != "circuit"}
+        transpile_info["ops"] = physical_ops(tr.circuit)
+        baseline = S.run_noisy(
+            tr.circuit, S.baseline_noise_model(device_id), qc.num_clbits, self.shots,
+            S.derive_seed("baseline", 0, cid, device_id),
+        )
+        snap = get_snapshot(device_id)
+        calib = dataclasses.asdict(snap)
+        calib["checksum"] = snap.checksum
+        self.twin.circuits_qasm[cid] = qasm
+        self.twin.calibrations[device_id] = calib
+        return Run(
+            run_id=f"{cid}@{device_id}", circuit_id=cid, family="user", device_id=device_id,
+            drift_id="", shots=self.shots, transpile=transpile_info,
+            circuit_features=dataclasses.asdict(extract_features(qc)),
+            ideal=S.ideal_distribution(qc), baseline=baseline, reference=None,
+        )
+
+    def predict(self, qasm: str, device_id: str) -> dict:
+        run = self.make_run(qasm, device_id)
+        view = build_view(run, device_table(self.twin.calibrations[device_id]))
+        twin_pred = self.twin.predict([view])[0]
+        rebased = rebase_views([view], [twin_pred])
+        pred = self.residual.predict(rebased)[0]
+        sc = U.score(self.uncertainty, [view], rebased, [pred])
+        return {
+            "device_id": device_id,
+            "circuit_hash": run.circuit_id,
+            "distribution": pred.to_dict(),
+            "baseline": run.baseline.to_dict(),
+            "ideal": run.ideal.to_dict(),
+            "expected_error_tvd": float(sc["expected"][0]),
+            "upper_bound_tvd": float(sc["upper"][0]),
+            "upper_bound_tvd_device": float(sc["upper_device"][0]),
+            "coverage_target": 1 - self.uncertainty.alpha,
+            "reliability": float(sc["reliability"][0]),
+        }
+
+
+# --- training ----------------------------------------------------------------
+
+
+def train_predictor(dataset, seed: int = 0, twin_options: dict | None = None, alpha: float = 0.1, log=print) -> Predictor:
+    views = build_views(dataset)
+    t0 = time.monotonic()
+    twin = LearnedTwin(dataset.circuits_qasm, dataset.calibrations, seed=seed, **(twin_options or {})).fit(views)
+    log(f"  twin: {time.monotonic() - t0:.1f} s")
+    rebased = rebase_views(views, twin.predict(views))
+    residual = CorrectionModel(seed=seed).fit(rebased)
+    unc = U.fit_from_out_of_fold(views, rebased, lambda: CorrectionModel(seed=seed), seed=seed, alpha=alpha)
+    log(f"  residual + uncertainty: {time.monotonic() - t0:.1f} s")
+    shots = {r.shots for r in dataset.runs}
+    if len(shots) != 1:
+        raise BundleError(f"Training runs mix shot counts {sorted(shots)}; a bundle needs one.")
+    return Predictor(twin=twin, residual=residual, uncertainty=unc, shots=shots.pop())
+
+
+def cross_validate(dataset, folds: int, seed: int, twin_options: dict | None, alpha: float, log=print) -> dict:
+    """Leave-device-out metrics of the same recipe (KD-05), stored with the bundle."""
+    from app.ml.evaluate import evaluate
+
+    context = {"qasm": dataset.circuits_qasm, "calibrations": dataset.calibrations, "twin": twin_options or {}}
+    report = evaluate(build_views(dataset), "device", folds, seed, ("twin", MODEL_KIND), log=log,
+                      context=context, uncertainty=MODEL_KIND, alpha=alpha)
+    o, u = report["overall"], report["uncertainty"]
+    return {
+        "split": "device",
+        "folds": report["folds"],
+        "runs": o["runs"],
+        "cv_tvd": o["tvd"][MODEL_KIND],
+        "tvd": o["tvd"],
+        "gap_closed": o["gap_closed"],
+        "uncertainty": {
+            "spearman": u["overall"]["spearman"],
+            "coverage": u["overall"]["coverage"],
+            "coverage_device_bound": u["overall"]["coverage_device_bound"],
+            "worst_device_coverage_device_bound": u["device_coverage_device_bound"]["min"],
+        },
+    }
+
+
+# --- bundle files ------------------------------------------------------------
+
+
+def save_bundle(predictor: Predictor, store: Path, info: dict) -> Path:
+    """Write ``model.pkl`` + ``metadata.json`` into a new directory under ``store``."""
+    blob = pickle.dumps(predictor.strip(), protocol=pickle.HIGHEST_PROTOCOL)
+    sha = _sha256_bytes(blob)
+    created = datetime.now(timezone.utc)
+    bundle_id = f"{MODEL_KIND}-{created:%Y%m%dT%H%M%SZ}-{sha[:8]}"
+    out = Path(store) / bundle_id
+    out.mkdir(parents=True, exist_ok=False)
+    (out / "model.pkl").write_bytes(blob)
+    meta = {
+        "bundle_format_version": BUNDLE_FORMAT_VERSION,
+        "bundle_id": bundle_id,
+        "name": MODEL_KIND,
+        "created_at": created.isoformat(),
+        "files": {"model.pkl": {"sha256": sha, "bytes": len(blob)}},
+        "versions": library_versions(),
+        "code": {"git_commit": _git_commit()},
+        **info,
+    }
+    (out / "metadata.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return out
+
+
+def read_metadata(bundle: Path) -> dict:
+    return json.loads((Path(bundle) / "metadata.json").read_text(encoding="utf-8"))
+
+
+def load_bundle(bundle: Path, expected_sha256: str | None = None) -> tuple[Predictor, dict]:
+    """Verify the file hash (metadata, and the registry's record if given), then load."""
+    bundle = Path(bundle)
+    meta = read_metadata(bundle)
+    if meta.get("bundle_format_version") != BUNDLE_FORMAT_VERSION:
+        raise BundleError(f"Unsupported bundle format {meta.get('bundle_format_version')}.")
+    blob = (bundle / "model.pkl").read_bytes()
+    sha = _sha256_bytes(blob)
+    if sha != meta["files"]["model.pkl"]["sha256"]:
+        raise BundleError("model.pkl does not match its metadata (sha256).")
+    if expected_sha256 is not None and sha != expected_sha256:
+        raise BundleError("model.pkl does not match the registry record (sha256).")
+    predictor = pickle.loads(blob)  # noqa: S301 — hash-verified bundle produced by this system
+    if not isinstance(predictor, Predictor):
+        raise BundleError("model.pkl does not contain a Predictor.")
+    return predictor, meta
+
+
+def registration_payload(bundle: Path) -> dict:
+    """Body of ``POST /models`` for this bundle."""
+    meta = read_metadata(bundle)
+    return {
+        "name": meta["name"],
+        "bundle_id": meta["bundle_id"],
+        "artifact_uri": Path(bundle).resolve().as_uri(),
+        "artifact_sha256": meta["files"]["model.pkl"]["sha256"],
+        "configuration": meta["model"],
+        "training": meta["training"],
+        "metrics": meta.get("metrics") or {},
+        "versions": meta["versions"],
+        "code": meta["code"],
+    }
+
+
+# --- CLI ---------------------------------------------------------------------
+
+
+def _cmd_train(a) -> None:
+    dataset = load_dataset(a.data)
+    twin_options = {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals}
+    print(f"{len(dataset.runs)} run, {len(dataset.devices)} cihaz")
+    metrics = {}
+    if a.cv_folds:
+        print(f"Çapraz doğrulama ({a.cv_folds} fold, leave-device-out)…")
+        metrics = cross_validate(dataset, a.cv_folds, a.seed, twin_options, a.alpha)
+    print("Tüm veriyle eğitim…")
+    predictor = train_predictor(dataset, a.seed, twin_options, a.alpha)
+    info = {
+        "model": {
+            "kind": MODEL_KIND,
+            "twin": {**twin_options, "features": predictor.twin.features, "saturation": predictor.twin.saturation,
+                     "learned_law": predictor.twin.learned_law()},
+            "residual": {"drop": list(predictor.residual.drop)},
+            "uncertainty": {"alpha": a.alpha, "beta": predictor.uncertainty.beta},
+            "shots": predictor.shots,
+            "seed": a.seed,
+        },
+        "training": {
+            "dataset_path": str(Path(a.data).resolve()),
+            "dataset_files": {k: v["sha256"] for k, v in dataset.manifest["files"].items()},
+            "dataset_config": dataset.manifest["config"],
+            "runs": len(dataset.runs),
+            "devices": dataset.devices,
+        },
+        "metrics": metrics,
+    }
+    out = save_bundle(predictor, a.store, info)
+    print(f"Paket: {out}")
+    if metrics:
+        print(f"  CV TVD (twin_gbm): {metrics['cv_tvd']:.4f}")
+
+
+def _cmd_predict(a) -> None:
+    predictor, meta = load_bundle(a.bundle)
+    qasm = Path(a.qasm).read_text(encoding="utf-8")
+    result = predictor.predict(qasm, a.device)
+    result["bundle_id"] = meta["bundle_id"]
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def _cmd_register(a) -> None:
+    body = json.dumps(registration_payload(a.bundle)).encode("utf-8")
+    req = urllib.request.Request(
+        a.api.rstrip("/") + "/models", data=body, method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — URL given by the operator
+        print(resp.read().decode("utf-8"))
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="Model paketleri (FR-15)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    t = sub.add_parser("train", help="twin_gbm + belirsizlik paketini eğit ve kaydet")
+    t.add_argument("--data", required=True, type=Path)
+    t.add_argument("--store", required=True, type=Path, help="paketlerin yazılacağı klasör")
+    t.add_argument("--cv-folds", type=int, default=3, help="0: çapraz doğrulama yapma (metrik olmaz)")
+    t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--alpha", type=float, default=0.1)
+    t.add_argument("--twin-pairs", type=int, default=400)
+    t.add_argument("--twin-evals", type=int, default=250)
+    t.set_defaults(func=_cmd_train)
+    pr = sub.add_parser("predict", help="bir devre ve cihaz için tahmin")
+    pr.add_argument("--bundle", required=True, type=Path)
+    pr.add_argument("--qasm", required=True, type=Path)
+    pr.add_argument("--device", required=True)
+    pr.set_defaults(func=_cmd_predict)
+    r = sub.add_parser("register", help="paketi API'deki registry'ye kaydet (taslak olarak)")
+    r.add_argument("--bundle", required=True, type=Path)
+    r.add_argument("--api", required=True, help="ör. http://localhost:8000")
+    r.set_defaults(func=_cmd_register)
+    a = p.parse_args(sys.argv[1:] if argv is None else argv)
+    a.func(a)
+
+
+if __name__ == "__main__":
+    main()

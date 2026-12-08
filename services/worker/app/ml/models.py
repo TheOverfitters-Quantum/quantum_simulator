@@ -59,7 +59,7 @@ class CorrectionModel:
         return self
 
     def predict(self, views: list[RunView]) -> list[Distribution]:
-        X, _, idx = outcome_matrix(views)
+        X, _, idx = outcome_matrix(views, with_target=False)
         pred = self.model_.predict(self._x(X))
         return [views[i].distribution_from_log_ratio(pred[idx == i]) for i in range(len(views))]
 

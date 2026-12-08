@@ -476,6 +476,43 @@ belirlenecek, o zamana kadar çalışma adı **"Kuantum Simülatör Platformu"**
 çıktıları sentetik referanstan (KD-04) gelir. Python paketi (`quant_core`) ad
 belirlenince yeniden adlandırılacak.
 
+## KD-08 — Model registry: paket, kayıt ve yayımlama akışı (FR-15)
+
+**Karar:** Yayımlanan model **`twin_gbm` + belirsizlik modeli**dir (KD-05 5. ve 6.
+denemeler). Tek bir paket olarak saklanır ve API'deki registry'de sürümlenir.
+
+* **Paket** (`python -m app.ml.registry train`): şu iki dosyadan oluşur:
+  * `model.pkl`: twin, GBM artığı ve belirsizlik modeli; eğitim verisi içermez;
+  * `metadata.json`: veri seti dosyalarının sha256'ları ve yapılandırması, model
+    ayarları, öğrenilen twin yasası, kütüphane sürümleri, git commit, CV metrikleri,
+    `model.pkl`'nin sha256'sı.
+* **Yeni devre için tahmin:** paket, veri seti üreticisiyle aynı yolu izler:
+  ayrıştırma → transpile → baseline (eğitimdeki shot sayısıyla) → twin → GBM
+  artığı → belirsizlik. QASM 2 ve 3 kabul edilir; eğitimde olmayan cihazlar da
+  desteklenir.
+* **Kayıt** (`model_versions` tablosu, `/models` uçları):
+  * Paket taslak olarak kaydedilir; sürüm numarası, aynı ad içinde bir artar.
+  * Durumlar: taslak → yayımlanmış → arşivlenmiş.
+  * Bir ad için tek yayımlanmış sürüm olabilir; bu kural veritabanında kısmi tekil
+    indeksle de korunur. Yeni sürüm yayımlanınca eskisi arşivlenir; arşivdekini
+    yeniden yayımlamak geri dönüştür.
+* **Kalite kapısı** (`force` ile aşılabilir):
+  * çapraz doğrulama metriği (`cv_tvd`) olmayan sürüm yayımlanmaz;
+  * yayımlanmış sürümle aynı veri setinde değerlendirilmiş ve ondan kötü olan
+    sürüm yayımlanmaz.
+  * Farklı veri setlerinin metrikleri karşılaştırılmaz, çünkü anlamsız olur.
+
+**Güvenlik:** `model.pkl` bir pickle dosyası; yüklemek kod çalıştırır. Bu yüzden
+yüklemeden önce sha256, hem metadata'ya hem registry kaydına karşı doğrulanır.
+Yalnızca bu sistemin ürettiği paketler yüklenir. Registry uçlarında kimlik doğrulama
+Faz 4'e (SS-03) kadar yok; bu uçlar o zamana kadar iç ağ dışına açılmamalı.
+
+**Ertelenen:**
+* paketlerin nesne deposunda (MinIO/S3, SS-11) saklanması; şimdilik yerel klasör ve
+  `file://` URI;
+* API'de tahmin ucu (Faz 4, FR-09/10);
+* `/readiness`'in yayımlanmış modeli kontrol etmesi.
+
 ## Gereksinimlere etkisi
 
 | Madde | Durum | Not |

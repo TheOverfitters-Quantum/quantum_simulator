@@ -9,7 +9,7 @@ gerçek çalışma services/worker içinde yapılır.
 """
 from fastapi import FastAPI
 
-from app.routers import calibration, circuits
+from app.routers import calibration, circuits, models
 
 app = FastAPI(
     title="Kuantum Simülatör Platformu API",
@@ -35,5 +35,6 @@ def readiness() -> dict:
 
 app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-01..FR-05)
 app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
+app.include_router(models.router)  # SS-11 — model registry ve yayımlama (FR-15)
 # TODO(SS-06/07): app.include_router(predictions.router) — simülasyon & ML tahmini
 # TODO(SS-09): app.include_router(reports.router)        — metrik & rapor

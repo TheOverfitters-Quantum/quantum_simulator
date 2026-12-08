@@ -44,7 +44,7 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Ablation: özellik grupları ve twin yasası (`python -m app.ml.ablation`, KD-05 9. deneme)
 - [x] Belirsizlik ve güvenilirlik skoru (FR-10): beklenen hata + konformal %90 sınır (`--uncertainty`)
 - [x] Cihaz düzeyinde (grup) konformal kapsama
-- [ ] Model registry ve yayımlama akışı (FR-15)
+- [x] Model registry ve yayımlama akışı (FR-15): model paketi, `model_versions` tablosu, `/models` uçları, kalite kapısı (KD-08)
 
 ## Faz 4 — Platform
 

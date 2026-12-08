@@ -192,15 +192,12 @@ def _uncertainty_fold(train, test, test_preds, train_views, test_views, base, *,
     """Fit the uncertainty model on out-of-fold errors of ``base`` over the training
     devices, then score the test predictions. ``train``/``test`` are the original
     views (their ``fix`` is the analytic readout fix)."""
-    oof = U.out_of_fold(train_views, lambda: _make_model(base, seed, overrides, context))
-    X_tr = np.vstack([U.features(v, p, o.fix) for v, p, o in zip(train_views, oof, train)])
-    errors = np.array([tvd(p, v.run.reference) for p, v in zip(oof, train_views)])
-    groups = np.array([v.run.device_id for v in train_views])
-    model = U.UncertaintyModel(seed=seed, alpha=alpha).fit(X_tr, errors, groups)
-    X_te = np.vstack([U.features(v, p, o.fix) for v, p, o in zip(test_views, test_preds, test)])
-    expected, upper, upper_dev = model.predict_bounds(X_te)
-    floors = X_te[:, len(U.RUN_FEATURES) + U.DISAGREEMENT_FEATURES.index("floor_pred")]
-    rel = U.reliability(expected, floors)
+    model = U.fit_from_out_of_fold(
+        train, train_views, lambda: _make_model(base, seed, overrides, context), seed=seed, alpha=alpha
+    )
+    sc = U.score(model, test, test_views, test_preds)
+    X_te, expected, upper, upper_dev = sc["X"], sc["expected"], sc["upper"], sc["upper_device"]
+    floors, rel = sc["floor"], sc["reliability"]
     out = []
     for i, (v, p) in enumerate(zip(test, test_preds)):
         out.append({
