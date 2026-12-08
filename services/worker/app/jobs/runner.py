@@ -28,13 +28,14 @@ from quant_core.distributions import DistributionError
 from quant_core.simulation import SimulationTooLarge
 from quant_core.storage import ObjectStore, put_json
 
+from app.jobs.predict import ModelProvider, ModelUnavailable
 from app.jobs.queue import JobQueue
 from app.jobs.simulate import SimulationOutput, simulate
 from app.jobs.store import JobContext, JobStore
 
 logger = logging.getLogger(__name__)
 
-PERMANENT_ERRORS = (CircuitError, UnknownDeviceError, DistributionError, SimulationTooLarge)
+PERMANENT_ERRORS = (CircuitError, UnknownDeviceError, DistributionError, SimulationTooLarge, ModelUnavailable)
 
 
 def _versions() -> dict:
@@ -61,12 +62,14 @@ class Worker:
         requeue_after: timedelta = timedelta(minutes=5),
         reap_every: float = 30.0,
         compute: Callable[..., SimulationOutput] = simulate,
+        models: Optional[ModelProvider] = None,
     ):
         self.jobs, self.queue, self.store = jobs, queue, store
         self.worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         self.lease, self.heartbeat_every = lease, heartbeat_every
         self.requeue_after, self.reap_every = requeue_after, reap_every
         self.compute = compute
+        self.models = models if models is not None else ModelProvider(jobs, store)
         self._last_reap = 0.0
 
     # --- one step -------------------------------------------------------------
@@ -117,6 +120,8 @@ class Worker:
                 ctx.qasm, ctx.device_id, ctx.kinds, ctx.shots, ctx.seed,
                 ctx.optimization_level, ctx.seed_transpiler, ctx.initial_layout,
             )
+            if "prediction" in ctx.kinds:
+                self._predict(ctx, out)
             results = {}
             for kind, dist in out.distributions.items():
                 ref = put_json(self.store, f"simulations/{job_id}/{kind}.json.gz", dist.to_dict())
@@ -148,6 +153,22 @@ class Worker:
         finally:
             stop.set()
             hb.join(timeout=5)
+
+    def _predict(self, ctx: JobContext, out: SimulationOutput) -> None:
+        """Add the model's distribution, its uncertainty and its distance to the others."""
+        from quant_core.metrics import compare
+
+        if not ctx.model_version_id:
+            raise ModelUnavailable("MODEL_NOT_PINNED", "Prediction job has no model_version_id.")
+        started = time.perf_counter()
+        pred = self.models.predict(ctx.model_version_id, ctx.qasm, ctx.device_id)
+        out.distributions["prediction"] = pred.distribution
+        out.metrics["prediction"] = pred.metrics
+        for other in ("baseline", "ideal"):
+            if other in out.distributions:
+                out.metrics[f"prediction_vs_{other}"] = compare(pred.distribution, out.distributions[other])
+        out.info["model"] = pred.model
+        out.info.setdefault("timings_s", {})["prediction"] = round(time.perf_counter() - started, 4)
 
     # --- the loop -------------------------------------------------------------
 

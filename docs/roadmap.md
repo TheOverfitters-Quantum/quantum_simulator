@@ -48,7 +48,8 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 
 ## Faz 4 — Platform
 
-- [ ] Tahmin ve rapor uçları; PDF/JSON dışa aktarma (FR-12, FR-17)
+- [x] Tahmin ucu (FR-09, FR-10): kuyrukta `prediction` işi, iş oluşturulurken sabitlenen model sürümü (KD-10)
+- [ ] Rapor uçları; PDF/JSON dışa aktarma (FR-12, FR-17)
 - [ ] Web arayüzü: yükleme, doğrulama, cihaz seçimi, sonuç, geçmiş
 - [ ] Kimlik doğrulama ve RBAC (SS-03)
 - [ ] **Öğrenme modu** (KD-06)

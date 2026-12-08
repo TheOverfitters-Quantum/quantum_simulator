@@ -32,7 +32,8 @@ def health() -> dict:
 def readiness(db=Depends(get_db), queue=Depends(get_queue), store=Depends(get_store)):
     """Are the database, the job queue and the object store usable (HLD 3.7.5)? 503 if not.
 
-    Not checked yet: an active published model (comes with the prediction endpoint).
+    ``prediction_model`` names the published model, or is null (then only prediction
+    jobs are refused); it does not make the service unready.
     """
     checks = {}
     try:
@@ -47,7 +48,13 @@ def readiness(db=Depends(get_db), queue=Depends(get_queue), store=Depends(get_st
     except Exception:  # noqa: BLE001
         checks["object_store"] = "unavailable"
     ready = all(v == "ok" for v in checks.values())
-    return JSONResponse({"status": "ready" if ready else "not_ready", "checks": checks},
+    # Informational: without a published model only prediction jobs are refused (409).
+    model = None
+    if checks["database"] == "ok":
+        mv = simulations.published_model(db)
+        model = {"id": mv.id, "name": mv.name, "version": mv.version} if mv else None
+    return JSONResponse({"status": "ready" if ready else "not_ready", "checks": checks,
+                         "prediction_model": model},
                         status_code=200 if ready else 503)
 
 

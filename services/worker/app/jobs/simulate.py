@@ -1,4 +1,6 @@
-"""The work of one simulation job: ideal (FR-07) and baseline (FR-08) distributions.
+"""The simulation part of a job: ideal (FR-07) and baseline (FR-08) distributions.
+
+Other kinds in ``kinds`` (``prediction``) are left to the caller (runner.py).
 
 Pure computation, no database or queue: the same inputs give the same output.
 The baseline is transpiled with the analysis session's transpiler settings, so the

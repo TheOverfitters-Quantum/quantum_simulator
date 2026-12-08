@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from app.dataset import DatasetConfig, build_dataset
 from app.ml import registry as R
 
 BELL_QASM2 = """OPENQASM 2.0;
@@ -13,22 +12,6 @@ h q[0];
 cx q[0], q[1];
 measure q -> c;
 """
-
-
-@pytest.fixture(scope="module")
-def bundle(tmp_path_factory):
-    data = tmp_path_factory.mktemp("ds")
-    config = DatasetConfig(
-        devices=("fake_lima", "fake_manila", "fake_quito"),
-        max_qubits=3, instances=1, drifts_per_device=1, shots=1024,
-        families=("bell", "ghz", "superposition"),
-    )
-    build_dataset(config, data, log=lambda *_: None)
-    store = tmp_path_factory.mktemp("models")
-    R.main(["train", "--data", str(data), "--store", str(store), "--cv-folds", "3",
-            "--twin-pairs", "15", "--twin-evals", "15"])
-    (path,) = list(store.iterdir())
-    return path
 
 
 def test_bundle_files_and_metadata(bundle):
@@ -81,3 +64,50 @@ def test_registration_payload(bundle):
     assert body["artifact_sha256"] == meta["files"]["model.pkl"]["sha256"]
     assert body["artifact_uri"].startswith("file://") and body["metrics"]["cv_tvd"] > 0
     json.dumps(body)  # serialisable
+
+
+def test_predict_forgets_the_circuit(bundle):
+    """A worker keeps the predictor for many jobs: per-circuit caches must not grow."""
+    predictor, _ = R.load_bundle(bundle)
+    predictor.predict(BELL_QASM2, "fake_manila")
+    assert predictor.twin.circuits_qasm == {} and predictor.twin._tcache == {}
+
+
+def test_bundle_in_the_object_store(bundle, tmp_path):
+    from quant_core.storage import LocalObjectStore, S3ObjectStore
+
+    meta = R.read_metadata(bundle)
+    sha = meta["files"]["model.pkl"]["sha256"]
+    uri = R.upload_bundle(bundle, LocalObjectStore(tmp_path))
+    assert uri.startswith("file://") and uri.endswith(meta["bundle_id"])
+    assert R.load_bundle_uri(uri, sha)[1]["bundle_id"] == meta["bundle_id"]
+    assert R.registration_payload(bundle, uri)["artifact_uri"] == uri
+
+    moto = pytest.importorskip("moto")
+    with moto.mock_aws():
+        s3 = S3ObjectStore("artifacts", access_key="k", secret_key="s")
+        uri = R.upload_bundle(bundle, s3)
+        assert uri == f"s3://artifacts/models/{meta['bundle_id']}"
+        predictor, _ = R.load_bundle_uri(uri, sha, s3)
+        assert predictor.shots == 1024
+        with pytest.raises(R.BundleError):
+            R.load_bundle_uri(uri, "0" * 64, s3)
+        with pytest.raises(R.BundleError):
+            R.load_bundle_uri("https://example.org/x", sha, s3)
+
+
+def test_bundles_pickled_from_the_cli_load_anywhere(bundle, monkeypatch):
+    """``python -m app.ml.registry train`` runs as __main__; its bundles must still load."""
+    import pickle
+    import sys
+
+    predictor, meta = R.load_bundle(bundle)
+    main = sys.modules["__main__"]
+    monkeypatch.setattr(main, "Predictor", R.Predictor, raising=False)
+    monkeypatch.setattr(R.Predictor, "__module__", "__main__")
+    blob = pickle.dumps(predictor)
+    monkeypatch.undo()
+    assert b"__main__" in blob
+    meta = {**meta, "files": {"model.pkl": {"sha256": R._sha256_bytes(blob)}}}
+    loaded, _ = R._load(meta, blob, None)
+    assert isinstance(loaded, R.Predictor)

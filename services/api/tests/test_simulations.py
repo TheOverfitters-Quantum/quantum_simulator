@@ -91,3 +91,43 @@ def test_readiness_reports_a_dead_queue(client):
     app.dependency_overrides[get_queue] = lambda: JobQueue(Down())
     r = client.get("/readiness")
     assert r.status_code == 503 and r.json()["checks"]["queue"] == "unavailable"
+
+
+# --- prediction jobs (FR-09/10) ------------------------------------------------
+
+
+def test_prediction_pins_the_published_model(client):
+    from tests.test_models import register
+
+    sid = session_id(client)
+    r = client.post("/simulations", json={"analysis_session_id": sid, "kinds": ["prediction"]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "NO_PUBLISHED_MODEL"
+    assert client.get("/readiness").json()["prediction_model"] is None
+
+    v1, v2 = register(client), register(client)
+    client.post(f"/models/{v1['id']}/publish")
+    job = client.post("/simulations", json={"analysis_session_id": sid, "kinds": ["prediction", "baseline"]}).json()
+    assert job["model_version_id"] == v1["id"] and job["kinds"] == ["baseline", "prediction"]
+    assert client.get("/readiness").json()["prediction_model"]["version"] == 1
+
+    # publishing v2 later does not change what the queued job will use
+    client.post(f"/models/{v2['id']}/publish", json={"force": True})
+    assert client.get(f"/simulations/{job['id']}").json()["model_version_id"] == v1["id"]
+    # an archived version can still be asked for explicitly (comparison, rollback check)
+    pinned = client.post("/simulations", json={"analysis_session_id": sid, "kinds": ["prediction"],
+                                               "model_version_id": v1["id"]})
+    assert pinned.status_code == 202 and pinned.json()["model_version_id"] == v1["id"]
+
+
+def test_prediction_model_errors(client):
+    from tests.test_models import register
+
+    sid = session_id(client)
+    draft = register(client)
+    body = {"analysis_session_id": sid, "kinds": ["prediction"]}
+    r = client.post("/simulations", json={**body, "model_version_id": draft["id"]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "MODEL_IS_DRAFT"
+    r = client.post("/simulations", json={**body, "model_version_id": "00000000-0000-0000-0000-000000000000"})
+    assert r.status_code == 404
+    r = client.post("/simulations", json={"analysis_session_id": sid, "kinds": ["ideal"], "model_version_id": draft["id"]})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "MODEL_WITHOUT_PREDICTION"

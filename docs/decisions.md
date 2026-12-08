@@ -589,6 +589,51 @@ canlı tutuyor.
 * süresi dolan sonuçların nesne deposundan temizlenmesi;
 * Docker Compose ile uçtan uca deneme.
 
+## KD-10 — Tahmin işleri (FR-09, FR-10)
+
+**Karar:** ML tahmini ayrı bir uç değil, simülasyon işlerinin bir türüdür:
+`kinds: ["prediction"]`. Aynı kuyruk, kira, yeniden deneme ve nesne deposu
+kullanılır (KD-09). Bunun nedeni şu: tahmin, cihazın gürültü modeliyle bir baseline
+ve twin simülasyonu içerir; büyük devrede saniyeler sürebilir.
+
+* **Model sürümü iş oluşturulurken sabitlenir** (`model_version_id`). İstek bir
+  sürüm vermezse o andaki yayımlanmış sürüm alınır; yoksa 409 `NO_PUBLISHED_MODEL`
+  döner. İş beklerken başka bir sürüm yayımlansa bile iş, kendi sürümüyle çalışır.
+  Böylece her sonuç hangi modelden geldiğini kaydeder ve tekrar üretilebilir.
+* **Açıkça istenen sürüm:** Arşivlenmiş bir sürüm de istenebilir (karşılaştırma,
+  geri dönüş öncesi kontrol). Taslak sürüm istenemez, çünkü kalite kapısından
+  geçmemiştir.
+* **Sonuç:**
+  * tahmini dağılım nesne deposuna `prediction.json.gz` olarak yazılır;
+  * metrikler: beklenen hata, iki %90 sınır, güvenilirlik skoru ve tahminin
+    baseline'a ve ideal dağılıma uzaklığı (TVD vb.).
+* **Model yükleme:** Worker, paketi sürüm başına bir kez yükler (en çok 2 sürüm
+  bellekte). Paketin sha256'sı registry kaydına karşı doğrulanır; uyuşmazsa iş
+  hemen `MODEL_BUNDLE_INVALID` ile başarısız olur.
+* **Paket konumu:** `register --upload`, paketi nesne deposuna (`models/<bundle_id>/`)
+  yükler. Bu, KD-08'de ertelenen maddeydi ve worker'ın başka bir makinede ya da
+  konteynerde çalışması için gerekli. Yerel paketler (`file://`) de desteklenmeye
+  devam ediyor.
+* **`/readiness`:** Yayımlanmış modeli `prediction_model` alanında gösterir. Model
+  yoksa servis yine hazır sayılır; yalnızca tahmin işleri reddedilir.
+
+**Uçtan uca denemede bulunan hata:** `python -m app.ml.registry train` ile eğitilen
+paketler `Predictor` sınıfını `__main__.Predictor` olarak kaydediyordu; worker'da bu
+ad yoktu. Testler eğitimi fonksiyon olarak çağırdığı için hatayı görmemişti.
+Düzeltme iki parçalı:
+* komut satırı artık sınıfları `app.ml.registry` modülü üzerinden kaydediyor;
+* yükleyici, eski paketlerdeki `__main__` adını doğru modüle eşliyor.
+
+Mevcut paketin yeniden eğitilmesi gerekmedi. Bu iki durum için de test eklendi.
+
+**Deneme sonucu:** 4 qubitlik GHZ devresi, eğitimde olmayan fake_kolkata'da
+denendi; sonuç komut satırındaki tahminle aynı çıktı:
+* beklenen hata 0.035, %90 sınır 0.073, güvenilirlik 0.36;
+* model ilk işte 0,9 sn'de yüklendi; sonraki tahmin 0,27 sn sürdü.
+
+**Ayrıca:** Worker uzun süre çalıştığı için tahmin, devreye özgü önbellekleri
+tahminden sonra siliyor; aksi halde bellek her işte büyürdü.
+
 ## Gereksinimlere etkisi
 
 | Madde | Durum | Not |
