@@ -513,6 +513,82 @@ Faz 4'e (SS-03) kadar yok; bu uçlar o zamana kadar iç ağ dışına açılmama
 * API'de tahmin ucu (Faz 4, FR-09/10);
 * `/readiness`'in yayımlanmış modeli kontrol etmesi.
 
+## KD-09 — Simülasyon işleri: kuyruk, kira ve nesne deposu (SS-10, SS-11)
+
+**Karar:** Simülasyonlar API'de değil worker'da, iş kuyruğu üzerinden çalışır.
+
+* **Doğruluk kaynağı:** Bir işin durumu PostgreSQL'deki `simulation_jobs` satırıdır.
+  Redis yalnızca iş kimliğini taşır. Durumlar: queued → running → succeeded / failed.
+* **En az bir kez teslim, bir kez çalıştırma:** Bir kimlik kuyruğa iki kez girebilir
+  (yeniden deneme, reaper). Worker işi koşullu bir güncellemeyle sahiplenir
+  (`queued` → `running`); ikinci teslimat hiçbir şey çalıştırmaz.
+* **Kira ve heartbeat:** Sahiplenilen işin bir kira süresi var (60 sn). Worker bunu
+  arka plandaki bir iş parçacığıyla 15 sn'de bir yeniler.
+* **Reaper** (her worker'da, 30 sn'de bir):
+  * Kirası dolmuş iş (worker ölmüş) kuyruğa geri döner; `max_attempts` (3) dolduysa
+    `LEASE_EXPIRED` ile başarısız olur.
+  * Kuyruğa hiç giremeyen iş (API kaydetti ama Redis'e yazamadı) yeniden kuyruğa
+    konur. Bu yüzden Redis kısa süre çökse bile API isteği reddetmez.
+  * Kirasını kaybetmiş bir worker geri dönerse sonucu kaydedemez.
+* **Hatalar:**
+  * Girdiden kaynaklanan hata hemen ve kodlu olarak başarısız olur: geçersiz devre,
+    bilinmeyen cihaz, belleğe sığmayan simülasyon (`SIMULATION_TOO_LARGE`).
+  * Diğer hatalar `max_attempts`'e kadar yeniden denenir.
+* **Sonuçlar:** Dağılımlar nesne deposuna yazılır (`simulations/<iş>/<tür>.json.gz`,
+  kanonik gzip JSON). Satırda yalnızca anahtar ve sha256 tutulur; API sonucu
+  okurken hash'i doğrular.
+* **Depo:** `quant_core.storage`, iki arka uç sağlar: MinIO/S3 ve yerel klasör (tek
+  makine ve testler için). Aynı arayüzü API ve worker kullanır. İleride model
+  paketleri de buraya taşınabilir (KD-08).
+* **Tekrar üretilebilirlik:** Seed verilmezse oturumdan türetilir. Baseline,
+  oturumun transpiler ayarlarıyla yeniden transpile edilir ve fiziksel eşlemenin
+  oturumdakiyle aynı olduğu kaydedilir (`layout_matches_session`). Aynı istek bayt
+  bayt aynı sonucu verir.
+* **Şema:** Tablo API'nin migration'larında tanımlı. Worker tabloları veritabanından
+  okur (reflection), şemayı tekrar tanımlamaz. Worker testleri veritabanını API'nin
+  migration'larıyla kurar; böylece iki servis arasındaki sözleşme de test edilir.
+
+**Uçtan uca deneme:** Yerelde ayrı süreçler olarak API, worker, sahte Redis
+(fakeredis TCP) ve SQLite çalıştırıldı.
+* 4 qubitlik GHZ devresi fake_kolkata'da 1,6 sn'de tamamlandı; TVD(baseline, ideal)
+  = 0.054.
+* 16 qubitlik GHZ, 20k shot ve fake_sherbrooke ile denendi. İşi alan worker
+  `kill -9` ile öldürüldü. Kira dolunca ikinci worker işi aldı ve 2. denemede
+  bitirdi.
+
+Bu deneme iki hata ortaya çıkardı:
+1. Aer'in otomatik yöntem seçimi, shot > 2ⁿ olunca yoğunluk matrisini seçiyor. 16
+   qubitte bu 64 GB bellek demek. Artık 12 aktif qubitin üstünde durum vektörü
+   örneklemesi zorunlu. Veri setlerindeki devreler (≤ 12 qubit) bundan etkilenmez.
+2. Bellek hatası kalıcı olduğu halde boşuna yeniden deneniyordu. Artık
+   `SIMULATION_TOO_LARGE` koduyla hemen başarısız oluyor.
+
+Docker Compose ile gerçek PostgreSQL/Redis/MinIO üzerinde deneme henüz yapılmadı
+(bu makinede Docker yok). S3 arka ucu `moto` ile test edildi.
+
+**Büyük cihazlarda süre** (yeni süreç, 4 iş parçacığı, `reports/noise_model_timing.py`):
+
+| Cihaz | Qubit | Gürültü modeli | GHZ-5, 4096 shot | GHZ-12, 4096 shot | GHZ-16, 1000 shot |
+|---|---|---|---|---|---|
+| fake_kolkata | 27 | 0,15 sn | 0,08 sn | 1,8 sn | 7,4 sn |
+| fake_brisbane | 127 | 0,54 sn | 0,33 sn | 1,8 sn | 4,5 sn |
+| fake_torino | 133 | 0,98 sn | 0,65 sn | 2,0 sn | 4,7 sn |
+| fake_fez | 156 | 1,29 sn | 1,1 sn | 2,4 sn | 7,1 sn |
+
+Gürültü modeli 156 qubitte bile 1,3 sn'de kuruluyor ve süreç başına önbellekte
+tutuluyor. Asıl maliyeti aktif qubit sayısı ile shot sayısı belirliyor: durum
+vektörü örneklemesi her shot için ayrı bir yörünge hesaplar ve maliyet ∝ shot ·
+2ⁿ. Örneğin GHZ-16, 20k shot ile 103 sn sürdü. Bu, NFR-01'in büyük devrelerin
+asenkron çalışması kararını (KD-01) doğruluyor. Kira ve heartbeat, böyle uzun işleri
+canlı tutuyor.
+
+**Ertelenen:**
+* işi iptal etme;
+* tahmin (ML) ve rapor işleri: aynı döngüye yeni iş türleri olarak eklenecek
+  (Faz 4);
+* süresi dolan sonuçların nesne deposundan temizlenmesi;
+* Docker Compose ile uçtan uca deneme.
+
 ## Gereksinimlere etkisi
 
 | Madde | Durum | Not |

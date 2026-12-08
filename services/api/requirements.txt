@@ -8,3 +8,4 @@ psycopg2-binary>=2.9
 redis>=5.0
 python-jose[cryptography]>=3.3
 passlib[argon2]>=1.7
+boto3>=1.34

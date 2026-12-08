@@ -26,7 +26,7 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 
 | Endpoint | Ne yapar |
 |---|---|
-| `GET /health`, `GET /readiness` | Servis durumu |
+| `GET /health`, `GET /readiness` | Servis durumu; `readiness` veritabanı, kuyruk (Redis) ve nesne deposunu kontrol eder, biri yoksa 503 |
 | `POST /circuits/validate` | OpenQASM 2.0/3.0 doğrulama; seçilen cihaza (`device_id`) sığma ve eşleme kontrolü; özellik çıkarımı, fiziksel qubit eşlemesi; PostgreSQL'e kayıt. Geçersiz devrede 422 + hata kodu ve satır |
 | `GET /circuits` | Kaydedilmiş devre geçmişi |
 | `GET /calibration/backends` | Kullanılabilir cihazlar ve qubit sayıları (68 IBM fake backend, 1–156 qubit) |
@@ -34,10 +34,12 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 | `POST /models`, `GET /models`, `GET /models/{id}` | Model registry: eğitilmiş paketi taslak olarak kaydet, listele (FR-15) |
 | `POST /models/{id}/publish`, `POST /models/{id}/archive` | Yayımlama akışı ve kalite kapısı; eski sürümü yeniden yayımlamak geri dönüştür |
 | `GET /models/published/{name}` | Bir modelin yayımlanmış sürümü |
+| `POST /simulations` | Bir analiz oturumu için ideal ve/veya baseline simülasyonu kuyruğa koyar (202) |
+| `GET /simulations`, `GET /simulations/{id}` | İş durumu: queued → running → succeeded / failed; metrikler |
+| `GET /simulations/{id}/result` | Dağılımlar (nesne deposundan, hash kontrollü) ve metrikler (FR-11) |
 
-Henüz API'de yok: simülasyon uçları ve job kuyruğu, ML tahmin ucu (FR-09/10; tahmin
-şimdilik model paketiyle komut satırından yapılıyor, aşağıda), rapor (FR-12), web
-arayüzü. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
+Henüz API'de yok: ML tahmin ucu (FR-09/10; tahmin şimdilik model paketiyle komut
+satırından yapılıyor, aşağıda), rapor (FR-12), web arayüzü. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
 açılmalı. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
 seti üretici üzerinden kullanılıyor (aşağıda). Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
 
@@ -126,13 +128,35 @@ Yükleme öncesinde `model.pkl`'nin sha256'sı doğrulanır. Kalite kapısı:
 
 İkisi de `force` ile aşılabilir. Ayrıntı: KD-08.
 
+## Simülasyon işleri (SS-10)
+
+```bash
+# 1) devreyi doğrula → analysis_session_id
+curl -X POST localhost:8000/circuits/validate -H 'Content-Type: application/json' \
+  -d '{"qasm": "...", "device_id": "fake_kolkata"}'
+# 2) simülasyonu başlat → iş kimliği (202, status=queued)
+curl -X POST localhost:8000/simulations -H 'Content-Type: application/json' \
+  -d '{"analysis_session_id": "<id>", "kinds": ["ideal", "baseline"], "shots": 4096}'
+# 3) durumu izle, bitince sonucu al
+curl localhost:8000/simulations/<job_id>
+curl localhost:8000/simulations/<job_id>/result
+```
+
+Worker: `cd services/worker && python -m app.main`. Ortam değişkenleri:
+- `DATABASE_URL`, `REDIS_URL`;
+- `OBJECT_STORE_ENDPOINT` (MinIO/S3), yoksa `OBJECT_STORE_DIR` (yerel klasör);
+- `WORKER_LEASE_SECONDS` (60), `WORKER_HEARTBEAT_SECONDS` (15).
+
+Aynı anda birden çok worker çalışabilir. Ölen worker'ın işi, kirası dolunca kuyruğa
+geri döner. Ayrıntı: KD-09.
+
 ## Testler
 
 ```bash
-pip install -e "packages/quant_core[test]" -r services/api/requirements.txt -r services/worker/requirements.txt httpx
+pip install -e "packages/quant_core[test]" -r services/api/requirements.txt -r services/worker/requirements.txt httpx fakeredis moto
 pytest packages/quant_core
 pytest services/api        # SQLite üzerinde, şema Alembic migration'larıyla kurulur
-pytest services/worker     # veri seti üretici ve ML
+pytest services/worker     # veri seti üretici, ML, iş kuyruğu (fakeredis)
 ```
 
 Şema değişikliği yapınca: `cd services/api && alembic revision --autogenerate -m "..."`.

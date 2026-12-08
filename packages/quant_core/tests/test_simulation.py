@@ -212,3 +212,19 @@ def test_misspecified_scenarios_change_reference(name):
         DEV, nm,
     )
     assert M.tvd(a, b) > 1e-3
+
+
+def test_large_circuits_sample_state_vectors():
+    """Aer alone picks a density matrix whenever shots > 2^n: 64 GB at 16 qubits."""
+    from quant_core.calibration import get_backend
+    from quant_core.circuits import parse_qasm, transpile_for_device
+
+    assert S.aer_method(S.DENSITY_MATRIX_MAX_QUBITS) == "automatic"
+    assert S.aer_method(S.DENSITY_MATRIX_MAX_QUBITS + 1) == "statevector"
+    n = 14
+    q = ["OPENQASM 3.0;", 'include "stdgates.inc";', f"qubit[{n}] q;", f"bit[{n}] c;", "h q[0];"]
+    q += [f"cx q[{i-1}], q[{i}];" for i in range(1, n)] + ["c = measure q;"]
+    tr = transpile_for_device(parse_qasm("\n".join(q)), get_backend("fake_kolkata"))
+    assert S.active_qubit_count(tr.circuit) == n
+    dist = S.run_noisy(tr.circuit, S.baseline_noise_model("fake_kolkata"), n, shots=200, seed=3)
+    assert dist.shots == 200 and dist.get("0" * n) + dist.get("1" * n) > 0.3

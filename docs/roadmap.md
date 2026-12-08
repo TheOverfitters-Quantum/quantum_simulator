@@ -23,10 +23,10 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 
 ### Faz 2b — Platforma bağlama
 
-- [ ] Simülasyonun worker'da job kuyruğu ile çalışması (SS-10, Redis)
-- [ ] Dağılımların nesne deposunda saklanması (MinIO/S3) ve veritabanında referansı
-- [ ] API uçları: ideal/baseline simülasyon başlat, sonuç ve metrikleri getir
-- [ ] Büyük cihazlarda (127/156 qubit) gürültü modeli üretim süresinin ölçülmesi
+- [x] Simülasyonun worker'da job kuyruğu ile çalışması (SS-10, Redis): kira + heartbeat, yeniden deneme, reaper (KD-09)
+- [x] Dağılımların nesne deposunda saklanması (MinIO/S3) ve veritabanında referansı (`quant_core.storage`)
+- [x] API uçları: ideal/baseline simülasyon başlat, sonuç ve metrikleri getir (`/simulations`); `/readiness` gerçek kontrol
+- [x] Büyük cihazlarda (127/156 qubit) gürültü modeli üretim süresinin ölçülmesi: ≤1,3 sn; asıl maliyet aktif qubit × shot (KD-09)
 
 ## Faz 3 — ML
 
