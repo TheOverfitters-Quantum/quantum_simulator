@@ -61,6 +61,4 @@ def readiness(db=Depends(get_db), queue=Depends(get_queue), store=Depends(get_st
 app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-01..FR-05)
 app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
 app.include_router(models.router)  # SS-11 — model registry ve yayımlama (FR-15)
-app.include_router(simulations.router)  # SS-06/SS-10 — kuyruktaki ideal/baseline simülasyon
-# TODO(SS-07): app.include_router(predictions.router) — ML tahmini
-# TODO(SS-09): app.include_router(reports.router)        — metrik & rapor
+app.include_router(simulations.router)  # SS-06/07/09/10 — kuyruktaki işler, rapor ve dışa aktarma
