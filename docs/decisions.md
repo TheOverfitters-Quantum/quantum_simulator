@@ -4,7 +4,7 @@ Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, 
 PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
 maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
 
-Son güncelleme: 2026-12-07 (Faz 2)
+Son güncelleme: 2026-12-08 (Faz 3 tamamlandı)
 
 ---
 

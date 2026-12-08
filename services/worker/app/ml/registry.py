@@ -33,6 +33,7 @@ import platform
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
@@ -306,8 +307,11 @@ def _cmd_register(a) -> None:
         a.api.rstrip("/") + "/models", data=body, method="POST",
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — URL given by the operator
-        print(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — URL given by the operator
+            print(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        sys.exit(f"Kayıt reddedildi (HTTP {exc.code}): {exc.read().decode('utf-8', 'replace')}")
 
 
 def main(argv: list[str] | None = None) -> None:
