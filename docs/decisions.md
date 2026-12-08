@@ -634,6 +634,48 @@ denendi; sonuç komut satırındaki tahminle aynı çıktı:
 **Ayrıca:** Worker uzun süre çalıştığı için tahmin, devreye özgü önbellekleri
 tahminden sonra siliyor; aksi halde bellek her işte büyürdü.
 
+## KD-11 — Analiz raporu ve dışa aktarma (FR-12, FR-17)
+
+**Karar:** Rapor, bitmiş bir işin tek belgelik özetidir. JSON
+(`/simulations/{id}/report`) ve PDF (`/simulations/{id}/report.pdf`) olarak indirilir.
+
+* **İçerik:**
+  * Türkçe özet cümleleri;
+  * devre: hash, özellikler, QASM;
+  * cihaz ve yalnızca **kullanılan fiziksel qubitlerin** kalibrasyonu (T1, T2,
+    readout, asimetrik readout, kuplör hataları ve medyanları);
+  * transpile ve eşleme;
+  * dağılımlar ve metrikler (FR-11);
+  * tahmin ve belirsizlik: model sürümü, modelin CV TVD'si, cihazın eğitimde olup
+    olmadığı;
+  * tekrar üretim bilgisi: shot, seed, kütüphane sürümleri, sonuç dosyalarının
+    sha256'ları.
+* **Gerçek donanım sütunu yok.** Rapor bunu açıkça yazar (`reference.available =
+  false`): platform donanımda çalışmaz (KD-07); sentetik referans yalnızca veri
+  setlerinde vardır (KD-04). FR-12'deki "gerçek donanım" alanının karşılığı budur.
+* **Tekrar üretilebilirlik:** Rapor yalnızca saklanan veriden kurulur; tarih olarak
+  işin bitiş zamanı kullanılır. Aynı iş her zaman aynı JSON'u ve bayt bayt aynı PDF'i
+  verir (ReportLab `invariant` modu).
+* **Senkron üretim:** Rapor bir işten üretilir ve 1 sn'nin altında hazırlanır; bu
+  yüzden API'de senkron üretiliyor. HLD'deki "büyük rapor" (çok işli
+  karşılaştırma) gerekirse kuyruğa yeni bir iş türü olarak eklenir.
+* **PDF:** ReportLab (BSD lisansı) kullanılıyor; sistem kütüphanesi gerektirmiyor.
+  * Türkçe karakterler için Unicode font gerekiyor: API imajında DejaVu Sans
+    (`fonts-dejavu-core`), macOS'ta Arial; `REPORT_FONT` ile başka bir font da
+    verilebilir.
+  * Font bulunamazsa PDF yine üretilir; Türkçe harfler işaretsiz yazılır (ş→s).
+  * PDF'in içeriği:
+    * dağılım grafiği ve en olası 12 sonucun tablosu;
+    * metrik tablosu;
+    * belirsizlik;
+    * devre, cihaz ve qubit kalibrasyon tabloları;
+    * tekrar üretim bilgisi.
+
+**Not:** FR-12 ve FR-17'nin özgün metinleri bu repoda yok. İçerik, belgelerdeki
+amaçtan (devre, cihaz, metrik, tahmin ve güvenilirlik raporu; PDF/JSON dışa
+aktarma) yola çıkarak belirlendi. Spesifikasyonda zorunlu bir alan varsa
+`report.format_version` artırılarak eklenir.
+
 ## Gereksinimlere etkisi
 
 | Madde | Durum | Not |

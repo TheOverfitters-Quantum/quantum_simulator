@@ -10,11 +10,13 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from app import models
 from app.db import get_db
 from app.jobs import JobQueue, get_queue, get_store, now
+from app.reports import ReportError, build_report
 from app.schemas.simulations import SimulationJobOut, SimulationRequest, SimulationResult
 from quant_core import storage
 
@@ -126,3 +128,42 @@ def get_simulation_result(
         device_id=job.analysis_session.device_id, model_version_id=job.model_version_id,
         distributions=distributions, metrics=job.metrics or {},
     )
+
+
+# --- reports (FR-12) and export (FR-17) ------------------------------------------
+
+
+def _report(db: Session, store: storage.ObjectStore, job_id: str) -> dict:
+    try:
+        return build_report(db, store, job_id)
+    except ReportError as exc:
+        raise _error(exc.status, exc.code, exc.message)
+
+
+@router.get("/{job_id}/report", summary="Analysis report (JSON)")
+def get_report(
+    job_id: str,
+    download: bool = Query(default=False, description="Dosya olarak indir (Content-Disposition)."),
+    db: Session = Depends(get_db),
+    store: storage.ObjectStore = Depends(get_store),
+):
+    """Everything about a finished job in one document: circuit, device calibration of the
+    qubits used, transpilation, distributions, metrics, prediction and uncertainty, and
+    what is needed to reproduce it. The same job always gives the same report."""
+    report = _report(db, store, job_id)
+    headers = {"Content-Disposition": f'attachment; filename="report-{job_id}.json"'} if download else None
+    return JSONResponse(report, headers=headers)
+
+
+@router.get(
+    "/{job_id}/report.pdf",
+    summary="Analysis report (PDF)",
+    response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}}},
+)
+def get_report_pdf(job_id: str, db: Session = Depends(get_db), store: storage.ObjectStore = Depends(get_store)):
+    from app.report_pdf import render_pdf
+
+    pdf = render_pdf(_report(db, store, job_id))
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="report-{job_id}.pdf"'})

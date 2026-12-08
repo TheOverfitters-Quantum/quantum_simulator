@@ -37,8 +37,10 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 | `POST /simulations` | Bir analiz oturumu için iş başlatır (202): `ideal`, `baseline` ve/veya `prediction` (ML tahmini + belirsizlik, FR-09/10) |
 | `GET /simulations`, `GET /simulations/{id}` | İş durumu: queued → running → succeeded / failed; metrikler |
 | `GET /simulations/{id}/result` | Dağılımlar (nesne deposundan, hash kontrollü) ve metrikler (FR-11); tahminde beklenen hata, %90 sınırlar, güvenilirlik |
+| `GET /simulations/{id}/report` | Analiz raporu (FR-12), JSON; `?download=true` ile dosya olarak (FR-17) |
+| `GET /simulations/{id}/report.pdf` | Aynı rapor PDF olarak (FR-17) |
 
-Henüz API'de yok: rapor ve dışa aktarma (FR-12, FR-17), web arayüzü. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
+Henüz yok: web arayüzü, kimlik doğrulama. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
 açılmalı. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
 seti üretici üzerinden kullanılıyor (aşağıda). Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
 
@@ -137,9 +139,10 @@ curl -X POST localhost:8000/circuits/validate -H 'Content-Type: application/json
 # 2) işi başlat → iş kimliği (202, status=queued); prediction yayımlanmış modeli kullanır
 curl -X POST localhost:8000/simulations -H 'Content-Type: application/json' \
   -d '{"analysis_session_id": "<id>", "kinds": ["ideal", "baseline", "prediction"], "shots": 4096}'
-# 3) durumu izle, bitince sonucu al
+# 3) durumu izle, bitince sonucu ve raporu al
 curl localhost:8000/simulations/<job_id>
 curl localhost:8000/simulations/<job_id>/result
+curl -o rapor.pdf localhost:8000/simulations/<job_id>/report.pdf
 ```
 
 Worker: `cd services/worker && python -m app.main`. Ortam değişkenleri:
