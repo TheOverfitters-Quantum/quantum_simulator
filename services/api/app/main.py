@@ -14,7 +14,7 @@ from sqlalchemy import text
 from app import auth
 from app.db import get_db
 from app.jobs import get_queue, get_store
-from app.routers import auth as auth_router, calibration, circuits, models, simulations, users
+from app.routers import auth as auth_router, calibration, circuits, comparisons, models, simulations, users
 
 auth.check_settings()  # refuse to start with a weak API_SECRET_KEY outside development
 
@@ -67,3 +67,4 @@ app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-
 app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
 app.include_router(models.router)  # SS-11 — model registry ve yayımlama (FR-15)
 app.include_router(simulations.router)  # SS-06/07/09/10 — kuyruktaki işler, rapor ve dışa aktarma
+app.include_router(comparisons.router)  # KD-13 — cihaz karşılaştırması

@@ -44,6 +44,9 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 | `GET /simulations/{id}/result` | Dağılımlar (nesne deposundan, hash kontrollü) ve metrikler (FR-11); tahminde beklenen hata, %90 sınırlar, güvenilirlik |
 | `GET /simulations/{id}/report` | Analiz raporu (FR-12), JSON; `?download=true` ile dosya olarak (FR-17) |
 | `GET /simulations/{id}/report.pdf` | Aynı rapor PDF olarak (FR-17) |
+| `POST /comparisons` | Cihaz karşılaştırması (KD-13): bir devre 2–10 cihazda tahmin edilir; devrenin sığmadığı cihazlar gerekçesiyle ayrılır |
+| `GET /comparisons`, `GET /comparisons/{id}` | Durum, modelin tahminine göre sıralama, baseline sıralaması, ayırt edilemeyen cihazlar, Türkçe özet |
+| `GET /comparisons/{id}/report.pdf` | Karşılaştırma raporu PDF olarak |
 
 **Roller:** `user` kendi devre, iş ve raporlarını yönetir; `model_manager` ayrıca
 registry'ye model kaydeder ve yayımlar; `admin` her şeyi görür ve kullanıcıları yönetir.
@@ -162,6 +165,15 @@ curl -X POST localhost:8000/simulations -H "$AUTH" -H 'Content-Type: application
 curl -H "$AUTH" localhost:8000/simulations/<job_id>
 curl -H "$AUTH" localhost:8000/simulations/<job_id>/result
 curl -H "$AUTH" -o rapor.pdf localhost:8000/simulations/<job_id>/report.pdf
+```
+
+Aynı devreyi birkaç cihazda karşılaştırmak için (KD-13):
+
+```bash
+curl -X POST localhost:8000/comparisons -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"qasm": "...", "device_ids": ["fake_manila", "fake_lima", "fake_kolkata"]}'
+curl -H "$AUTH" localhost:8000/comparisons/<id>              # sıralama ve özet
+curl -H "$AUTH" -o karsilastirma.pdf localhost:8000/comparisons/<id>/report.pdf
 ```
 
 Worker: `cd services/worker && python -m app.main`. Ortam değişkenleri:

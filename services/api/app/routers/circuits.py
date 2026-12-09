@@ -8,7 +8,7 @@ Kuantum kütüphanesi doğrudan çağrılmaz; tüm Qiskit işi quant_core'dadır
 """
 import logging
 import os
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -53,42 +53,69 @@ def validate_circuit(payload: CircuitInput, db: Session = Depends(get_db),
                      user: models.User = Depends(current_user)):
     """FR-01..FR-05: doğrulama, cihaza göre kapasite/eşleme kontrolü, özellik çıkarımı."""
     device_id = payload.device_id or DEFAULT_DEVICE_ID
-
     try:
-        circuit = qc_ops.parse_qasm(payload.qasm)
+        circuit = parse_circuit(payload.qasm)
+        prepared = prepare_session(db, payload.qasm, circuit, device_id, owner_id=user.id)
+    except CircuitRejected as err:
+        return _rejected(err.code, err.message, line=err.line, field=err.field)
+    session = prepared.session
+    return CircuitValidationResult(
+        valid=True,
+        circuit_hash=prepared.circuit_hash,
+        device_id=device_id,
+        calibration_snapshot_id=session.calibration_snapshot_id,
+        features=CircuitFeatures(**asdict(prepared.features)),
+        transpilation=_transpilation_info(session.transpilation),
+        simulation_risk=qc_ops.simulation_risk(prepared.features.num_qubits),
+        analysis_session_id=session.id,
+    )
+
+
+class CircuitRejected(Exception):
+    """A circuit or device problem with a defined error code (FR-02)."""
+
+    def __init__(self, code: str, message: str, line=None, field=None):
+        super().__init__(message)
+        self.code, self.message, self.line, self.field = code, message, line, field
+
+
+@dataclass
+class PreparedSession:
+    session: models.AnalysisSession
+    circuit_hash: str
+    features: qc_ops.LogicalFeatures
+
+
+def parse_circuit(qasm: str):
+    """Parse and require measurements; raises CircuitRejected (field ``qasm``)."""
+    try:
+        circuit = qc_ops.parse_qasm(qasm)
         qc_ops.require_measurement(circuit)
     except qc_ops.CircuitError as err:
-        return _rejected(err.code, err.message, line=err.line, field="qasm")
+        raise CircuitRejected(err.code, err.message, line=err.line, field="qasm")
+    return circuit
 
+
+def prepare_session(db: Session, qasm: str, circuit, device_id: str, owner_id: str) -> PreparedSession:
+    """Device check, transpilation, feature extraction and a new analysis session for an
+    already parsed circuit. Also used once per device by comparisons."""
     try:
         backend = get_backend(device_id)
         snapshot_row, _, _ = get_or_create_snapshot(db, device_id)
     except UnknownDeviceError:
-        return _rejected(
+        raise CircuitRejected(
             qc_ops.UNKNOWN_DEVICE,
             f"Bilinmeyen cihaz: '{device_id}'. Liste için GET /calibration/backends.",
             field="device_id",
         )
-
     try:
         transpiled = qc_ops.transpile_for_device(circuit, backend)
     except qc_ops.CircuitError as err:
-        return _rejected(err.code, err.message, field="qasm")
-
+        raise CircuitRejected(err.code, err.message, field="qasm")
     features = qc_ops.extract_features(circuit)
-    circuit_hash = qc_ops.circuit_hash(payload.qasm)
-    session = _persist(db, payload.qasm, circuit_hash, features, snapshot_row, transpiled, owner_id=user.id)
-
-    return CircuitValidationResult(
-        valid=True,
-        circuit_hash=circuit_hash,
-        device_id=device_id,
-        calibration_snapshot_id=snapshot_row.id,
-        features=CircuitFeatures(**asdict(features)),
-        transpilation=_transpilation_info(session.transpilation),
-        simulation_risk=qc_ops.simulation_risk(features.num_qubits),
-        analysis_session_id=session.id,
-    )
+    circuit_hash = qc_ops.circuit_hash(qasm)
+    session = _persist(db, qasm, circuit_hash, features, snapshot_row, transpiled, owner_id=owner_id)
+    return PreparedSession(session=session, circuit_hash=circuit_hash, features=features)
 
 
 def _transpilation_info(row: models.CircuitTranspilation) -> TranspilationInfo:

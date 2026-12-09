@@ -729,6 +729,61 @@ aktarma) yola çıkarak belirlendi. Spesifikasyonda zorunlu bir alan varsa
 * **Worker:** Worker API'yi çağırmıyor, veritabanına doğrudan bağlanıyor; kimlik
   doğrulama gerekmiyor.
 
+## KD-13 — Cihaz karşılaştırması
+
+**Soru:** "Bu devre için hangi cihaz daha iyi?" Dijital ikizin en doğrudan kullanımı
+budur: kullanıcı, devresini gerçekten çalıştırmadan cihazları karşılaştırabilir.
+
+**Karar:** `POST /comparisons` bir devreyi 2–10 cihazda karşılaştırır.
+
+* **Akış:**
+  * Devre bir kez ayrıştırılır.
+  * Her cihaz için normal doğrulama yolu (transpile, analiz oturumu) çalışır ve
+    `ideal + baseline + prediction` işi kuyruğa girer.
+  * Devrenin sığmadığı cihazlar (kapasite, eşleme) karşılaştırmayı bozmaz; gerekçesiyle
+    ayrı listelenir. Hiçbirine sığmazsa 422 döner.
+  * Shot, seed ve model sürümü bütün cihazlarda aynıdır; böylece işler arasında
+    yalnızca cihaz farklıdır.
+  * İşler sıradan işlerdir: her cihazın ayrıntılı raporu `/simulations/{id}/report`
+    ile alınabilir.
+* **Sıralama ölçütü:** Tahmin edilen dağılımın ideal dağılıma TVD'si (`predicted_tvd`),
+  yani "devre bu cihazda ne kadar bozulacak" sorusunun modelin verdiği cevabı.
+  Baseline'ın TVD'si ve ona göre sıralama da yanında gösterilir. Bu ikinci sıralama
+  yalnızca cihazın bildirdiği kalibrasyona dayanır.
+* **Ayırt edilemeyen cihazlar:** Tahmin hatası olan iki tahmini sıralamak, fark bu
+  hatalardan küçükse yanıltıcı olur. Kural şu: bir cihazın birinciden farkı iki
+  cihazın beklenen tahmin hatalarının toplamından küçükse cihaz "ayırt edilemiyor"
+  olarak işaretlenir (PDF'te ≈). Özet de bu durumda sıralama iddia etmez.
+* **Baseline ile model farklı cihazı birinci gösterdiğinde:** Özet bunu ancak
+  baseline'ın birincisi modelin tahmininde **belirgin biçimde** kötüyse "model
+  bildirilen kalibrasyonda görünmeyen sapmaları hesaba katıyor" diye yorumlar. Aksi
+  halde yalnızca iki sıralamanın birbirinden ayırt edilemediğini söyler.
+* **Görülmemiş cihaz:** Modelin eğitim verisinde olmayan cihazlar özette belirtilir.
+  Ana değerlendirme leave-device-out olduğu için bu normal durumdur. Yine de eğitim
+  setinden çok farklı cihazlarda (örneğin 5–7 qubitle eğitilip 27 qubitlik cihaza
+  uygulandığında) belirsizlik daha yüksek olabilir.
+* **Durum:** İşlerden türetilir:
+  * `queued` / `running`;
+  * `succeeded`: hepsi bitti;
+  * `partial`: bazıları başarısız;
+  * `failed`: hepsi başarısız.
+
+  PDF yalnızca karşılaştırma bitince üretilir. Aynı karşılaştırma her zaman aynı
+  PDF'i verir.
+
+**Uçtan uca deneme:** 5 qubitlik bir devre 7 cihazda karşılaştırıldı (gerçek API,
+worker ve eğitilmiş model).
+* Süre: 6 cihaz 4,3 sn'de bitti; 1 qubitlik `fake_armonk` gerekçesiyle ayrıldı.
+* Sonuç: Model en iyi cihaz olarak `fake_manila`'yı buldu (tahmini TVD 0.335).
+  `fake_kolkata` baseline'a göre açık ara en iyi (0.090), ama modelin tahmininde
+  `fake_manila`'dan ayırt edilemiyor. `fake_quito` ise iki sıralamada da açık ara
+  sonuncu.
+
+**Kapsam dışı (gerekirse sonra):**
+* "Sığan bütün cihazlar" seçeneği (68 cihaz; kuyruğu doldurmaması için kota gerekir).
+* Aynı cihazda farklı transpile ayarlarının (optimizasyon düzeyi, yerleşim)
+  karşılaştırılması.
+
 ## Gereksinimlere etkisi
 
 | Madde | Durum | Not |
