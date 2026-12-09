@@ -17,6 +17,7 @@ from app.auth import can_see, current_user, has_role
 from app.comparisons import build_view, render_pdf
 from app.db import get_db
 from app.jobs import JobQueue, get_queue
+from app.limits import check_job_quota, limit_work
 from app.routers.circuits import CircuitRejected, parse_circuit, prepare_session
 from app.routers.simulations import enqueue, pin_model
 from app.schemas.comparisons import ComparisonListItem, ComparisonRequest
@@ -44,7 +45,7 @@ def _get(db: Session, comparison_id: str, user: models.User) -> models.Compariso
 
 @router.post("", status_code=202)
 def start_comparison(payload: ComparisonRequest, db: Session = Depends(get_db),
-                     queue: JobQueue = Depends(get_queue), user: models.User = Depends(current_user)):
+                     queue: JobQueue = Depends(get_queue), user: models.User = Depends(limit_work())):
     device_ids = list(dict.fromkeys(payload.device_ids))  # drop repeats, keep order
     if len(device_ids) < 2:
         raise _error(422, "TOO_FEW_DEVICES", "Give at least two different devices")
@@ -53,6 +54,8 @@ def start_comparison(payload: ComparisonRequest, db: Session = Depends(get_db),
     if unknown:
         raise _error(422, "UNKNOWN_DEVICE", f"Unknown devices: {', '.join(unknown)}. See GET /calibration/backends.",
                      devices=unknown)
+    # an upper bound (devices the circuit does not fit get no job): checked before any work
+    check_job_quota(db, user, len(device_ids))
     try:
         circuit = parse_circuit(payload.qasm)
     except CircuitRejected as err:

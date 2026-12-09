@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.auth import current_user, has_role
+from app.limits import limit_work
 from app.calibration_store import get_or_create_snapshot
 from app.db import get_db
 from app.schemas.circuits import (
@@ -50,7 +51,7 @@ def _rejected(code: str, message: str, line=None, field=None) -> JSONResponse:
     responses={422: {"model": CircuitValidationResult, "description": "Geçersiz devre"}},
 )
 def validate_circuit(payload: CircuitInput, db: Session = Depends(get_db),
-                     user: models.User = Depends(current_user)):
+                     user: models.User = Depends(limit_work())):
     """FR-01..FR-05: doğrulama, cihaza göre kapasite/eşleme kontrolü, özellik çıkarımı."""
     device_id = payload.device_id or DEFAULT_DEVICE_ID
     try:
