@@ -296,6 +296,8 @@ class SimulationJob(Base):
     shots = Column(Integer, nullable=False)
     seed = Column(Integer, nullable=False)
     owner_id = _owner_column("simulation_jobs")
+    comparison_id = Column(Uuid(as_uuid=False), ForeignKey("comparisons.id", name="fk_simulation_jobs_comparison_id"),
+                           nullable=True, index=True)
     status = Column(String, nullable=False, default="queued", index=True)
     attempts = Column(Integer, nullable=False, default=0)
     max_attempts = Column(Integer, nullable=False, default=3)
@@ -312,3 +314,30 @@ class SimulationJob(Base):
     finished_at = Column(DateTime(timezone=True), nullable=True)
 
     analysis_session = relationship("AnalysisSession")
+
+
+class Comparison(Base):
+    """Cihaz karşılaştırması (KD-13): one circuit predicted on several devices.
+
+    Each device that can run the circuit gets its own analysis session and an
+    ideal + baseline + prediction job (``SimulationJob.comparison_id``), all with the
+    same shots, seed and pinned model version so that only the device differs. Devices
+    the circuit does not fit are kept in ``excluded`` with the reason. The status and
+    the ranking are derived from the jobs when read.
+    """
+
+    __tablename__ = "comparisons"
+
+    id = _id_column()
+    owner_id = _owner_column("comparisons")
+    circuit_id = Column(Uuid(as_uuid=False), ForeignKey("circuits.id"), nullable=False)
+    device_ids = Column(JSONType, nullable=False)  # as requested, in order
+    excluded = Column(JSONType, nullable=False, default=dict)  # device_id -> {code, message}
+    model_version_id = Column(Uuid(as_uuid=False), ForeignKey("model_versions.id", name="fk_comparisons_model_version_id"),
+                              nullable=False)
+    shots = Column(Integer, nullable=False)
+    seed = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+    circuit = relationship("Circuit")
+    jobs = relationship("SimulationJob", order_by="SimulationJob.created_at")

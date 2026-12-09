@@ -50,16 +50,16 @@ def _fmt(v, digits: int = 4) -> str:
     return str(v)
 
 
-def render_pdf(report: dict) -> bytes:
-    from reportlab.graphics.charts.barcharts import VerticalBarChart
-    from reportlab.graphics.charts.legends import Legend
-    from reportlab.graphics.shapes import Drawing
+def _kit():
+    """Fonts, styles and helpers shared by the job report and the comparison report."""
+    from types import SimpleNamespace
+    from xml.sax.saxutils import escape
+
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    from xml.sax.saxutils import escape
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
     regular, bold, unicode_ok = _fonts()
 
@@ -93,6 +93,40 @@ def render_pdf(report: dict) -> bytes:
 
     def kv(pairs):
         return table([[k, _fmt(v)] for k, v in pairs], widths=[64 * mm, 110 * mm], header=False)
+
+    def build(story, title: str, platform: str, footer_left: str) -> bytes:
+        buf = io.BytesIO()
+        doc = SimpleDocTemplate(
+            buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
+            title=t(title), author=t(platform), creator=t(platform), invariant=1,
+        )
+
+        def footer(canvas, _doc):
+            canvas.saveState()
+            canvas.setFont(regular, 7)
+            canvas.setFillColor(colors.HexColor("#718096"))
+            canvas.drawString(18 * mm, 9 * mm, t(footer_left))
+            canvas.drawRightString(A4[0] - 18 * mm, 9 * mm, t(f"Sayfa {canvas.getPageNumber()}"))
+            canvas.restoreState()
+
+        doc.build(story, onFirstPage=footer, onLaterPages=footer)
+        return buf.getvalue()
+
+    return SimpleNamespace(regular=regular, bold=bold, unicode_ok=unicode_ok, t=t, p=p, table=table, kv=kv,
+                           build=build, base=base, small=small, h1=h1, h2=h2)
+
+
+def render_pdf(report: dict) -> bytes:
+    from reportlab.graphics.charts.barcharts import VerticalBarChart
+    from reportlab.graphics.charts.legends import Legend
+    from reportlab.graphics.shapes import Drawing
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+    from reportlab.platypus import KeepTogether, Spacer
+
+    k_ = _kit()
+    regular, t, p, table, kv = k_.regular, k_.t, k_.p, k_.table, k_.kv
+    base, small, h1, h2 = k_.base, k_.small, k_.h1, k_.h2
 
     r = report
     device = r["device"]
@@ -213,20 +247,5 @@ def render_pdf(report: dict) -> bytes:
     ] + [(f"{KIND_LABELS.get(k, k)} sha256", a["sha256"]) for k, a in r["artifacts"].items()]))
     story += [Spacer(1, 6), p(r["reference"]["note"], small)]
 
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(
-        buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
-        title=t(f"Analiz Raporu {r['report']['job_id']}"), author=t(r["report"]["platform"]),
-        creator=t(r["report"]["platform"]), invariant=1,
-    )
-
-    def footer(canvas, _doc):
-        canvas.saveState()
-        canvas.setFont(regular, 7)
-        canvas.setFillColor(colors.HexColor("#718096"))
-        canvas.drawString(18 * mm, 9 * mm, t(f"{r['report']['platform']} · rapor biçimi {r['report']['format_version']}"))
-        canvas.drawRightString(A4[0] - 18 * mm, 9 * mm, t(f"Sayfa {canvas.getPageNumber()}"))
-        canvas.restoreState()
-
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
-    return buf.getvalue()
+    return k_.build(story, f"Analiz Raporu {r['report']['job_id']}", r["report"]["platform"],
+                    f"{r['report']['platform']} · rapor biçimi {r['report']['format_version']}")

@@ -46,10 +46,16 @@ def _pin_model(db: Session, payload: SimulationRequest) -> Optional[str]:
         if payload.model_version_id:
             raise _error(422, "MODEL_WITHOUT_PREDICTION", "model_version_id needs the 'prediction' kind")
         return None
-    if payload.model_version_id:
-        mv = db.get(models.ModelVersion, payload.model_version_id)
+    return pin_model(db, payload.model_version_id)
+
+
+def pin_model(db: Session, model_version_id: Optional[str]) -> str:
+    """The model version a prediction job will use: the one asked for (not a draft), or
+    the version published now."""
+    if model_version_id:
+        mv = db.get(models.ModelVersion, model_version_id)
         if mv is None:
-            raise _error(404, "MODEL_NOT_FOUND", f"No model version {payload.model_version_id}")
+            raise _error(404, "MODEL_NOT_FOUND", f"No model version {model_version_id}")
         if mv.status == "draft":
             raise _error(409, "MODEL_IS_DRAFT", "Draft versions have not passed the quality gate; publish first")
         return mv.id
@@ -83,13 +89,21 @@ def start_simulation(
         seed=payload.seed if payload.seed is not None else default_seed(payload.analysis_session_id),
         status="queued", attempts=0, max_attempts=3, owner_id=user.id,
     )
-    db.add(job)
-    db.commit()  # the row exists before any worker can see the id
-    if queue.push(job.id):
-        job.enqueued_at = now()
-        db.commit()
+    enqueue(db, queue, [job])
     db.refresh(job)
     return job
+
+
+def enqueue(db: Session, queue: JobQueue, jobs: list[models.SimulationJob]) -> None:
+    """Write the rows first, then push their ids: a worker never sees an id without a
+    row. A failed push leaves ``enqueued_at`` empty and the reaper re-queues the job."""
+    db.add_all(jobs)
+    db.commit()
+    pushed = [job for job in jobs if queue.push(job.id)]
+    if pushed:
+        for job in pushed:
+            job.enqueued_at = now()
+        db.commit()
 
 
 @router.get("", response_model=list[SimulationJobOut])
