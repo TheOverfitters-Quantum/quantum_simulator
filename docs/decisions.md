@@ -504,8 +504,8 @@ denemeler). Tek bir paket olarak saklanır ve API'deki registry'de sürümlenir.
 
 **Güvenlik:** `model.pkl` bir pickle dosyası; yüklemek kod çalıştırır. Bu yüzden
 yüklemeden önce sha256, hem metadata'ya hem registry kaydına karşı doğrulanır.
-Yalnızca bu sistemin ürettiği paketler yüklenir. Registry uçlarında kimlik doğrulama
-Faz 4'e (SS-03) kadar yok; bu uçlar o zamana kadar iç ağ dışına açılmamalı.
+Yalnızca bu sistemin ürettiği paketler yüklenir. Registry'ye yazmak `model_manager`
+rolü ister (KD-12).
 
 **Ertelenen:**
 * paketlerin nesne deposunda (MinIO/S3, SS-11) saklanması; şimdilik yerel klasör ve
@@ -675,6 +675,59 @@ tahminden sonra siliyor; aksi halde bellek her işte büyürdü.
 amaçtan (devre, cihaz, metrik, tahmin ve güvenilirlik raporu; PDF/JSON dışa
 aktarma) yola çıkarak belirlendi. Spesifikasyonda zorunlu bir alan varsa
 `report.format_version` artırılarak eklenir.
+
+## KD-12 — Kimlik doğrulama, roller ve sahiplik (SS-03)
+
+**Karar:** API'de `/health` ve `/readiness` dışındaki her uç giriş ister.
+
+* **Giriş:** E-posta ve şifreyle `POST /auth/login`; dönen kısa ömürlü JWT (HS256,
+  varsayılan 60 dk) `Authorization: Bearer` başlığıyla gönderilir. Web arayüzü, betikler
+  ve registry CLI aynı yolu kullanır.
+* **Roller** (her rol bir öncekinin yapabildiği her şeyi yapar):
+
+  | Rol | Yapabildiği |
+  |---|---|
+  | `user` | devre doğrulama, iş başlatma, kendi işlerinin sonucu ve raporu; registry ve cihaz listesini okuma |
+  | `model_manager` | + registry'ye model kaydı, yayımlama, arşivleme |
+  | `admin` | + herkesin işlerini görme, kullanıcı yönetimi |
+
+* **Sahiplik:** Analiz oturumu ve iş, onu oluşturan kullanıcıya bağlanır.
+  * Başkasının işine erişim **404** döner, 403 değil; böylece başka bir işin var
+    olup olmadığı da sızmaz.
+  * Başkasının oturumunda iş başlatılamaz.
+  * Aynı devre birden çok kullanıcı tarafından gönderilebileceği için `circuits`
+    tablosu paylaşılır; geçmiş listesi kullanıcının kendi oturumlarından süzülür.
+  * SS-03 öncesindeki kayıtların sahibi yok (`owner_id` NULL); bunları yalnızca
+    admin görür.
+* **Hesap açma:** Varsayılan olarak hesapları admin açar (`POST /users`). İlk admin
+  komut satırından oluşturulur (`python -m app.manage create-user --role admin`).
+  `ALLOW_SIGNUP=true` ile kendi kendine kayıt açılabilir; bu yolla yalnızca `user`
+  rolü verilir.
+* **Güvenlik ayrıntıları:**
+  * Şifreler argon2id ile saklanır; en az 10 karakter.
+  * Art arda 5 hatalı girişte hesap 15 dakika kilitlenir (423). Kayıtlı olmayan
+    e-postaya verilen yanıt ve süre, yanlış şifreyle aynıdır.
+  * Her istekte kullanıcı veritabanından yeniden okunur: rol değişikliği ve devre
+    dışı bırakma hemen etki eder.
+  * Şifre değişikliği, şifre sıfırlama ve devre dışı bırakma kullanıcının
+    `token_version` değerini artırır; daha önce verilen bütün token'lar geçersiz olur.
+  * Son aktif admin silinemez ya da rolü düşürülemez.
+  * `API_ENV` `development` dışındaysa API, zayıf ya da varsayılan `API_SECRET_KEY`
+    ile açılmaz.
+* **Kütüphaneler:** Bağımlılıklarda duran `python-jose` ve `passlib`, yerlerini
+  `PyJWT` ve `argon2-cffi`'ye bıraktı. `python-jose`'da algoritma karışıklığı açıkları
+  çıkmıştı; `passlib` artık bakım görmüyor.
+
+**Kapsam dışı (gerekirse sonra):**
+* **Refresh token:** Token süresi dolunca yeniden giriş yapılır. Web arayüzü için
+  bu yeterli; gerekirse httpOnly çerezde refresh token eklenir.
+* **E-postayla şifre sıfırlama:** Şifreyi admin sıfırlar, çünkü e-posta gönderen bir
+  servis yok.
+* **SSO / OAuth:** Okul hesabıyla giriş gerekirse OIDC eklenir.
+* **Denetim kaydı (audit log):** Rol değişiklikleri ve yayımlamalar şimdilik yalnızca
+  uygulama loguna düşüyor.
+* **Worker:** Worker API'yi çağırmıyor, veritabanına doğrudan bağlanıyor; kimlik
+  doğrulama gerekmiyor.
 
 ## Gereksinimlere etkisi
 

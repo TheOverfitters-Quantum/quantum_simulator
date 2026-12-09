@@ -20,15 +20,18 @@ Commands::
 
     python -m app.ml.registry train --data D --store ../../data/models [--cv-folds 3]
     python -m app.ml.registry predict --bundle ../../data/models/<id> --qasm bell.qasm --device fake_manila
-    python -m app.ml.registry register --bundle ../../data/models/<id> --api http://localhost:8000
+    python -m app.ml.registry register --bundle ../../data/models/<id> --api http://localhost:8000 \
+        --email yonetici@example.org   # model_manager; şifre API_PASSWORD ya da sorulur
 """
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import getpass
 import hashlib
 import io
 import json
+import os
 import pickle
 import platform
 import subprocess
@@ -357,21 +360,40 @@ def _cmd_predict(a) -> None:
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+def _post_json(url: str, payload: dict, token: str | None = None) -> bytes:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — URL given by the operator
+        return resp.read()
+
+
+def api_token(api: str, email: str | None) -> str:
+    """A token for the registry (model_manager role, SS-03): ``API_TOKEN``, or a login
+    with ``--email`` and the password from ``API_PASSWORD`` (asked for when unset)."""
+    if token := os.environ.get("API_TOKEN"):
+        return token
+    if not email:
+        sys.exit("Kayıt için kimlik gerekiyor: API_TOKEN ortam değişkeni ya da --email verin.")
+    password = os.environ.get("API_PASSWORD") or getpass.getpass(f"{email} şifresi: ")
+    try:
+        body = _post_json(api.rstrip("/") + "/auth/login", {"email": email, "password": password})
+    except urllib.error.HTTPError as exc:
+        sys.exit(f"Giriş başarısız (HTTP {exc.code}): {exc.read().decode('utf-8', 'replace')}")
+    return json.loads(body)["access_token"]
+
+
 def _cmd_register(a) -> None:
+    token = api_token(a.api, a.email)
     uri = None
     if a.upload:
         from quant_core.storage import open_store
 
         uri = upload_bundle(a.bundle, open_store())
         print(f"Paket nesne deposuna yüklendi: {uri}", file=sys.stderr)
-    body = json.dumps(registration_payload(a.bundle, uri)).encode("utf-8")
-    req = urllib.request.Request(
-        a.api.rstrip("/") + "/models", data=body, method="POST",
-        headers={"Content-Type": "application/json"},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — URL given by the operator
-            print(resp.read().decode("utf-8"))
+        print(_post_json(a.api.rstrip("/") + "/models", registration_payload(a.bundle, uri), token).decode("utf-8"))
     except urllib.error.HTTPError as exc:
         sys.exit(f"Kayıt reddedildi (HTTP {exc.code}): {exc.read().decode('utf-8', 'replace')}")
 
@@ -396,6 +418,8 @@ def main(argv: list[str] | None = None) -> None:
     r = sub.add_parser("register", help="paketi API'deki registry'ye kaydet (taslak olarak)")
     r.add_argument("--bundle", required=True, type=Path)
     r.add_argument("--api", required=True, help="ör. http://localhost:8000")
+    r.add_argument("--email", help="model_manager hesabı; şifre API_PASSWORD'den ya da sorulur "
+                                   "(API_TOKEN verilmişse gerekmez)")
     r.add_argument("--upload", action="store_true",
                    help="önce nesne deposuna yükle (OBJECT_STORE_*); worker başka makinedeyse gerekli")
     r.set_defaults(func=_cmd_register)

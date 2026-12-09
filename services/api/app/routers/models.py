@@ -21,10 +21,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models
+from app.auth import current_user, require_role
 from app.db import get_db
 from app.schemas.models import ModelRegistration, ModelVersionOut, PublishRequest, PublishResult
 
-router = APIRouter(prefix="/models", tags=["models"])
+router = APIRouter(prefix="/models", tags=["models"], dependencies=[Depends(current_user)])
+# Reading the registry needs a signed-in user; changing it needs model_manager (SS-03).
+_manager = [Depends(require_role("model_manager"))]
 
 GATE_METRIC = "cv_tvd"  # lower is better (mean TVD to reference, leave-device-out)
 
@@ -48,7 +51,7 @@ def _published(db: Session, name: str):
     )
 
 
-@router.post("", status_code=201, response_model=ModelVersionOut)
+@router.post("", status_code=201, response_model=ModelVersionOut, dependencies=_manager)
 def register_model(body: ModelRegistration, db: Session = Depends(get_db)):
     if db.query(models.ModelVersion).filter_by(bundle_id=body.bundle_id).first() is not None:
         raise _error(409, "BUNDLE_ALREADY_REGISTERED", f"Bundle already registered: {body.bundle_id}")
@@ -108,7 +111,7 @@ def quality_gate(candidate: models.ModelVersion, current) -> dict:
     return {"ok": True, "code": "NOT_WORSE", GATE_METRIC: score, "current": current_score}
 
 
-@router.post("/{model_id}/publish", response_model=PublishResult)
+@router.post("/{model_id}/publish", response_model=PublishResult, dependencies=_manager)
 def publish_model(model_id: str, body: PublishRequest | None = None, db: Session = Depends(get_db)):
     body = body or PublishRequest()
     row = _get(db, model_id)
@@ -137,7 +140,7 @@ def publish_model(model_id: str, body: PublishRequest | None = None, db: Session
     return PublishResult(published=row, archived=current, gate=gate)
 
 
-@router.post("/{model_id}/archive", response_model=ModelVersionOut)
+@router.post("/{model_id}/archive", response_model=ModelVersionOut, dependencies=_manager)
 def archive_model(model_id: str, db: Session = Depends(get_db)):
     row = _get(db, model_id)
     if row.status == "archived":

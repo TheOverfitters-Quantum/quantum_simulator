@@ -9,11 +9,12 @@ Snapshot'lar append-only'dir: aynı cihazın aynı kalibrasyonu bir kez yazılı
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.auth import current_user
 from app.calibration_store import get_or_create_snapshot
 from app.db import get_db
 from quant_core.calibration import SOURCE_FAKE_BACKEND, UnknownDeviceError, list_devices
 
-router = APIRouter(prefix="/calibration", tags=["calibration"])
+router = APIRouter(prefix="/calibration", tags=["calibration"], dependencies=[Depends(current_user)])
 
 
 @router.get("/backends")

@@ -1,6 +1,7 @@
 """SS-06/SS-07 jobs over the queue (SS-10): ideal, baseline and ML prediction (FR-07..FR-10).
 
-POST starts a job and answers 202 at once; the worker runs it. GET polls the status;
+Every job belongs to the user who started it (SS-03): others get 404, as if it did
+not exist; administrators see all jobs. POST starts a job and answers 202 at once; the worker runs it. GET polls the status;
 ``/result`` returns the distributions from the object store (hash-checked) and the
 metrics (FR-11) once the job has succeeded.
 """
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from app import models
+from app.auth import can_see, current_user, has_role
 from app.db import get_db
 from app.jobs import JobQueue, get_queue, get_store, now
 from app.reports import ReportError, build_report
@@ -57,18 +59,20 @@ def _pin_model(db: Session, payload: SimulationRequest) -> Optional[str]:
     return mv.id
 
 
-def _get(db: Session, job_id: str) -> models.SimulationJob:
+def _get(db: Session, job_id: str, user: models.User) -> models.SimulationJob:
     job = db.get(models.SimulationJob, job_id)
-    if job is None:
+    if job is None or not can_see(user, job.owner_id):
         raise _error(404, "JOB_NOT_FOUND", f"No simulation job {job_id}")
     return job
 
 
 @router.post("", response_model=SimulationJobOut, status_code=202)
 def start_simulation(
-    payload: SimulationRequest, db: Session = Depends(get_db), queue: JobQueue = Depends(get_queue)
+    payload: SimulationRequest, db: Session = Depends(get_db), queue: JobQueue = Depends(get_queue),
+    user: models.User = Depends(current_user),
 ):
-    if db.get(models.AnalysisSession, payload.analysis_session_id) is None:
+    session = db.get(models.AnalysisSession, payload.analysis_session_id)
+    if session is None or not can_see(user, session.owner_id):
         raise _error(404, "SESSION_NOT_FOUND", f"No analysis session {payload.analysis_session_id}")
     model_version_id = _pin_model(db, payload)
     job = models.SimulationJob(
@@ -77,7 +81,7 @@ def start_simulation(
         model_version_id=model_version_id,
         shots=payload.shots,
         seed=payload.seed if payload.seed is not None else default_seed(payload.analysis_session_id),
-        status="queued", attempts=0, max_attempts=3,
+        status="queued", attempts=0, max_attempts=3, owner_id=user.id,
     )
     db.add(job)
     db.commit()  # the row exists before any worker can see the id
@@ -94,8 +98,12 @@ def list_simulations(
     status: Optional[str] = Query(default=None, pattern="^(queued|running|succeeded|failed)$"),
     limit: int = Query(default=50, ge=1, le=500),
     db: Session = Depends(get_db),
+    user: models.User = Depends(current_user),
 ):
+    """Your jobs, newest first (administrators: everyone's)."""
     q = db.query(models.SimulationJob)
+    if not has_role(user, "admin"):
+        q = q.filter(models.SimulationJob.owner_id == user.id)
     if analysis_session_id:
         q = q.filter(models.SimulationJob.analysis_session_id == analysis_session_id)
     if status:
@@ -104,15 +112,16 @@ def list_simulations(
 
 
 @router.get("/{job_id}", response_model=SimulationJobOut)
-def get_simulation(job_id: str, db: Session = Depends(get_db)):
-    return _get(db, job_id)
+def get_simulation(job_id: str, db: Session = Depends(get_db), user: models.User = Depends(current_user)):
+    return _get(db, job_id, user)
 
 
 @router.get("/{job_id}/result", response_model=SimulationResult)
 def get_simulation_result(
-    job_id: str, db: Session = Depends(get_db), store: storage.ObjectStore = Depends(get_store)
+    job_id: str, db: Session = Depends(get_db), store: storage.ObjectStore = Depends(get_store),
+    user: models.User = Depends(current_user),
 ):
-    job = _get(db, job_id)
+    job = _get(db, job_id, user)
     if job.status != "succeeded":
         raise _error(409, "JOB_NOT_FINISHED", f"Job is {job.status}")
     distributions = {}
@@ -133,7 +142,8 @@ def get_simulation_result(
 # --- reports (FR-12) and export (FR-17) ------------------------------------------
 
 
-def _report(db: Session, store: storage.ObjectStore, job_id: str) -> dict:
+def _report(db: Session, store: storage.ObjectStore, job_id: str, user: models.User) -> dict:
+    _get(db, job_id, user)  # 404 unless the caller may see the job
     try:
         return build_report(db, store, job_id)
     except ReportError as exc:
@@ -146,11 +156,12 @@ def get_report(
     download: bool = Query(default=False, description="Dosya olarak indir (Content-Disposition)."),
     db: Session = Depends(get_db),
     store: storage.ObjectStore = Depends(get_store),
+    user: models.User = Depends(current_user),
 ):
     """Everything about a finished job in one document: circuit, device calibration of the
     qubits used, transpilation, distributions, metrics, prediction and uncertainty, and
     what is needed to reproduce it. The same job always gives the same report."""
-    report = _report(db, store, job_id)
+    report = _report(db, store, job_id, user)
     headers = {"Content-Disposition": f'attachment; filename="report-{job_id}.json"'} if download else None
     return JSONResponse(report, headers=headers)
 
@@ -161,9 +172,10 @@ def get_report(
     response_class=Response,
     responses={200: {"content": {"application/pdf": {}}}},
 )
-def get_report_pdf(job_id: str, db: Session = Depends(get_db), store: storage.ObjectStore = Depends(get_store)):
+def get_report_pdf(job_id: str, db: Session = Depends(get_db), store: storage.ObjectStore = Depends(get_store),
+                   user: models.User = Depends(current_user)):
     from app.report_pdf import render_pdf
 
-    pdf = render_pdf(_report(db, store, job_id))
+    pdf = render_pdf(_report(db, store, job_id, user))
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="report-{job_id}.pdf"'})

@@ -47,6 +47,13 @@ def _db():
     finally:
         db.close()
 app.dependency_overrides[get_db] = _db
+from app.auth import current_user
+from app.models import User
+with Session() as db:
+    user = User(email="worker-tests@example.org", password_hash="x", role="user",
+                is_active=True, token_version=0, failed_logins=0)
+    db.add(user); db.commit(); db.refresh(user); db.expunge(user)
+app.dependency_overrides[current_user] = lambda: user
 r = TestClient(app).post("/circuits/validate", json={"qasm": qasm, "device_id": device})
 print(json.dumps(r.json()))
 """

@@ -11,9 +11,12 @@ from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app import auth
 from app.db import get_db
 from app.jobs import get_queue, get_store
-from app.routers import calibration, circuits, models, simulations
+from app.routers import auth as auth_router, calibration, circuits, models, simulations, users
+
+auth.check_settings()  # refuse to start with a weak API_SECRET_KEY outside development
 
 app = FastAPI(
     title="Kuantum Simülatör Platformu API",
@@ -58,6 +61,8 @@ def readiness(db=Depends(get_db), queue=Depends(get_queue), store=Depends(get_st
                         status_code=200 if ready else 503)
 
 
+app.include_router(auth_router.router)  # SS-03 — giriş, şifre değiştirme
+app.include_router(users.router)  # SS-03 — kullanıcı yönetimi (admin)
 app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-01..FR-05)
 app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
 app.include_router(models.router)  # SS-11 — model registry ve yayımlama (FR-15)

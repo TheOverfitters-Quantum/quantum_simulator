@@ -24,24 +24,32 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 
 ## Şu an çalışan uçlar
 
+`/health` ve `/readiness` dışındaki her uç `Authorization: Bearer <token>` ister (SS-03).
+
 | Endpoint | Ne yapar |
 |---|---|
 | `GET /health`, `GET /readiness` | Servis durumu; `readiness` veritabanı, kuyruk (Redis) ve nesne deposunu kontrol eder, biri yoksa 503 |
+| `POST /auth/login` | E-posta + şifre → access token (varsayılan 60 dk) |
+| `GET /auth/me`, `POST /auth/password` | Oturumdaki kullanıcı; şifre değiştirme (eski token'lar geçersiz olur) |
+| `GET /users`, `POST /users`, `PATCH /users/{id}` | Kullanıcı yönetimi (yalnızca admin): ekleme, rol, devre dışı bırakma, şifre sıfırlama |
 | `POST /circuits/validate` | OpenQASM 2.0/3.0 doğrulama; seçilen cihaza (`device_id`) sığma ve eşleme kontrolü; özellik çıkarımı, fiziksel qubit eşlemesi; PostgreSQL'e kayıt. Geçersiz devrede 422 + hata kodu ve satır |
-| `GET /circuits` | Kaydedilmiş devre geçmişi |
+| `GET /circuits` | Kullanıcının kendi devre geçmişi |
 | `GET /calibration/backends` | Kullanılabilir cihazlar ve qubit sayıları (68 IBM fake backend, 1–156 qubit) |
 | `GET /calibration/snapshot/{device_id}` | Cihazın kalibrasyon snapshot'ı: özet; `?include_details=true` ile qubit ve kapı bazlı değerler |
-| `POST /models`, `GET /models`, `GET /models/{id}` | Model registry: eğitilmiş paketi taslak olarak kaydet, listele (FR-15) |
+| `POST /models`, `GET /models`, `GET /models/{id}` | Model registry: eğitilmiş paketi taslak olarak kaydet (model_manager), listele (FR-15) |
 | `POST /models/{id}/publish`, `POST /models/{id}/archive` | Yayımlama akışı ve kalite kapısı; eski sürümü yeniden yayımlamak geri dönüştür |
 | `GET /models/published/{name}` | Bir modelin yayımlanmış sürümü |
 | `POST /simulations` | Bir analiz oturumu için iş başlatır (202): `ideal`, `baseline` ve/veya `prediction` (ML tahmini + belirsizlik, FR-09/10) |
-| `GET /simulations`, `GET /simulations/{id}` | İş durumu: queued → running → succeeded / failed; metrikler |
+| `GET /simulations`, `GET /simulations/{id}` | İş durumu: queued → running → succeeded / failed; metrikler. Herkes yalnızca kendi işlerini görür |
 | `GET /simulations/{id}/result` | Dağılımlar (nesne deposundan, hash kontrollü) ve metrikler (FR-11); tahminde beklenen hata, %90 sınırlar, güvenilirlik |
 | `GET /simulations/{id}/report` | Analiz raporu (FR-12), JSON; `?download=true` ile dosya olarak (FR-17) |
 | `GET /simulations/{id}/report.pdf` | Aynı rapor PDF olarak (FR-17) |
 
-Henüz yok: web arayüzü, kimlik doğrulama. Registry uçlarında henüz kimlik doğrulama yok (Faz 4); yalnızca iç ağda
-açılmalı. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
+**Roller:** `user` kendi devre, iş ve raporlarını yönetir; `model_manager` ayrıca
+registry'ye model kaydeder ve yayımlar; `admin` her şeyi görür ve kullanıcıları yönetir.
+Ayrıntı: KD-12.
+
+Henüz yok: web arayüzü. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
 seti üretici üzerinden kullanılıyor (aşağıda). Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).
 
 ## Hızlı başlangıç (Profil 1 — Geliştirme)
@@ -52,6 +60,11 @@ docker compose -f infra/docker-compose.dev.yml up --build
 ```
 
 - API: http://localhost:8000/docs
+- İlk admin'i oluştur (API yalnızca admin'in hesap açmasına izin verir):
+  `docker compose -f infra/docker-compose.dev.yml exec api python -m app.manage create-user --email <e-posta> --role admin`
+  (şifre sorulur). Sonra `POST /auth/login` ile token al; Swagger'da **Authorize**'a yapıştır.
+- `API_ENV` `development` dışındaysa API zayıf `API_SECRET_KEY` ile açılmaz:
+  `openssl rand -hex 32` ile üret.
 - Şema açılışta `alembic upgrade head` ile kurulur. Eski (create_all) bir veritabanı
   volume'un varsa bir kez `docker compose -f infra/docker-compose.dev.yml down -v`.
 - `services/api/app` ve `packages/quant_core` volume mount + `--reload` ile canlı: kod
@@ -118,8 +131,10 @@ python -m app.ml.registry train --data ../../data/datasets/v1 --store ../../data
 python -m app.ml.registry predict --bundle ../../data/models/<bundle_id> --qasm bell.qasm --device fake_manila
 # API'deki registry'ye taslak olarak kaydet, sonra yayımla
 # (--upload: paketi önce nesne deposuna yükler; worker başka makinede/konteynerdeyse gerekli)
-python -m app.ml.registry register --upload --bundle ../../data/models/<bundle_id> --api http://localhost:8000
-curl -X POST http://localhost:8000/models/<id>/publish
+# (model_manager hesabı; şifre API_PASSWORD'den okunur ya da sorulur; API_TOKEN da olur)
+python -m app.ml.registry register --upload --bundle ../../data/models/<bundle_id> --api http://localhost:8000 \
+  --email <model_manager e-postası>
+curl -X POST http://localhost:8000/models/<id>/publish -H "Authorization: Bearer $TOKEN"
 ```
 
 Paket = `model.pkl` (twin + GBM artığı + belirsizlik modeli) + `metadata.json`
@@ -133,16 +148,20 @@ Yükleme öncesinde `model.pkl`'nin sha256'sı doğrulanır. Kalite kapısı:
 ## Simülasyon işleri (SS-10)
 
 ```bash
+# 0) giriş → token
+TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d '{"email": "<e-posta>", "password": "<şifre>"}' | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+AUTH="Authorization: Bearer $TOKEN"
 # 1) devreyi doğrula → analysis_session_id
-curl -X POST localhost:8000/circuits/validate -H 'Content-Type: application/json' \
+curl -X POST localhost:8000/circuits/validate -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"qasm": "...", "device_id": "fake_kolkata"}'
 # 2) işi başlat → iş kimliği (202, status=queued); prediction yayımlanmış modeli kullanır
-curl -X POST localhost:8000/simulations -H 'Content-Type: application/json' \
+curl -X POST localhost:8000/simulations -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"analysis_session_id": "<id>", "kinds": ["ideal", "baseline", "prediction"], "shots": 4096}'
 # 3) durumu izle, bitince sonucu ve raporu al
-curl localhost:8000/simulations/<job_id>
-curl localhost:8000/simulations/<job_id>/result
-curl -o rapor.pdf localhost:8000/simulations/<job_id>/report.pdf
+curl -H "$AUTH" localhost:8000/simulations/<job_id>
+curl -H "$AUTH" localhost:8000/simulations/<job_id>/result
+curl -H "$AUTH" -o rapor.pdf localhost:8000/simulations/<job_id>/report.pdf
 ```
 
 Worker: `cd services/worker && python -m app.main`. Ortam değişkenleri:

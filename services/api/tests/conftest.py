@@ -3,7 +3,10 @@
 Böylece her test koşusu migration'ların modellerle uyumlu olduğunu da doğrular.
 PostgreSQL'e özgü davranış (JSONB, UUID) burada test edilmez.
 """
+import os
 from pathlib import Path
+
+os.environ.setdefault("API_SECRET_KEY", "test-secret-key-0123456789abcdef-0123456789")
 
 import pytest
 from alembic import command
@@ -53,8 +56,22 @@ def store(tmp_path):
     return LocalObjectStore(tmp_path / "objects")
 
 
+TEST_PASSWORD = "correct horse battery"
+
+
+def add_user(session_factory, email: str, role: str = "user", password: str = TEST_PASSWORD) -> str:
+    from app import auth, models
+
+    with session_factory() as db:
+        user = models.User(email=auth.normalise_email(email), password_hash=auth.hash_password(password), role=role,
+                           is_active=True, token_version=0, failed_logins=0)
+        db.add(user)
+        db.commit()
+        return user.id
+
+
 @pytest.fixture()
-def client(session_factory, queue, store):
+def app_overrides(session_factory, queue, store):
     def _get_db():
         db = session_factory()
         try:
@@ -65,6 +82,39 @@ def client(session_factory, queue, store):
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_queue] = lambda: queue
     app.dependency_overrides[get_store] = lambda: store
+    yield
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def anon(app_overrides):
+    """A client with no token."""
     with TestClient(app) as c:
         yield c
-    app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def login(app_overrides, session_factory):
+    """``login(role)`` creates a user and returns a client signed in as them
+    (``client.user_id`` holds the id)."""
+    clients = []
+
+    def _login(role: str = "user", email: str | None = None) -> TestClient:
+        email = email or f"{role}-{len(clients)}@example.org"
+        user_id = add_user(session_factory, email, role)
+        c = TestClient(app)
+        token = c.post("/auth/login", json={"email": email, "password": TEST_PASSWORD}).json()["access_token"]
+        c.headers["Authorization"] = f"Bearer {token}"
+        c.user_id = user_id
+        clients.append(c)
+        return c
+
+    yield _login
+    for c in clients:
+        c.close()
+
+
+@pytest.fixture()
+def client(login):
+    """The default test client: a model manager (may write the registry, sees only its own jobs)."""
+    return login("model_manager")
