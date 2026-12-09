@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app import models
+from app.auth import current_user, has_role
 from app.calibration_store import get_or_create_snapshot
 from app.db import get_db
 from app.schemas.circuits import (
@@ -48,7 +49,8 @@ def _rejected(code: str, message: str, line=None, field=None) -> JSONResponse:
     response_model=CircuitValidationResult,
     responses={422: {"model": CircuitValidationResult, "description": "Geçersiz devre"}},
 )
-def validate_circuit(payload: CircuitInput, db: Session = Depends(get_db)):
+def validate_circuit(payload: CircuitInput, db: Session = Depends(get_db),
+                     user: models.User = Depends(current_user)):
     """FR-01..FR-05: doğrulama, cihaza göre kapasite/eşleme kontrolü, özellik çıkarımı."""
     device_id = payload.device_id or DEFAULT_DEVICE_ID
 
@@ -75,7 +77,7 @@ def validate_circuit(payload: CircuitInput, db: Session = Depends(get_db)):
 
     features = qc_ops.extract_features(circuit)
     circuit_hash = qc_ops.circuit_hash(payload.qasm)
-    session = _persist(db, payload.qasm, circuit_hash, features, snapshot_row, transpiled)
+    session = _persist(db, payload.qasm, circuit_hash, features, snapshot_row, transpiled, owner_id=user.id)
 
     return CircuitValidationResult(
         valid=True,
@@ -109,6 +111,7 @@ def _persist(
     features: qc_ops.LogicalFeatures,
     snapshot_row: models.CalibrationSnapshot,
     transpiled: qc_ops.TranspileResult,
+    owner_id: str,
 ) -> models.AnalysisSession:
     """Circuit + özellikler + transpile + AnalysisSession'ı tek transaction'da yazar.
 
@@ -171,6 +174,7 @@ def _persist(
         calibration_snapshot_id=snapshot_row.id,
         transpilation_id=transpilation.id,
         status="validated",
+        owner_id=owner_id,
     )
     db.add(session)
     db.commit()
@@ -179,15 +183,16 @@ def _persist(
 
 
 @router.get("")
-def list_circuits(limit: int = 20, db: Session = Depends(get_db)) -> list[dict]:
-    """FR-16'nın basit bir öncüsü: kaydedilmiş devrelerin geçmişi."""
+def list_circuits(limit: int = 20, db: Session = Depends(get_db),
+                  user: models.User = Depends(current_user)) -> list[dict]:
+    """FR-16'nın basit bir öncüsü: devre geçmişi. Kullanıcı yalnızca kendi doğruladığı
+    devreleri görür (aynı devre başka kullanıcılarca da gönderilmiş olabilir); admin hepsini."""
     limit = max(1, min(limit, 100))  # HLD 4.2: sınırsız liste dönülmez
-    circuits = (
-        db.query(models.Circuit)
-        .order_by(models.Circuit.created_at.desc())
-        .limit(limit)
-        .all()
-    )
+    q = db.query(models.Circuit)
+    if not has_role(user, "admin"):
+        mine = db.query(models.AnalysisSession.circuit_id).filter(models.AnalysisSession.owner_id == user.id)
+        q = q.filter(models.Circuit.id.in_(mine))
+    circuits = q.order_by(models.Circuit.created_at.desc()).limit(limit).all()
     return [
         {
             "id": c.id,

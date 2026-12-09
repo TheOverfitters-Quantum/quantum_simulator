@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Float,
@@ -37,6 +39,37 @@ def _now():
 
 def _id_column():
     return Column(Uuid(as_uuid=False), primary_key=True, default=_uuid)
+
+
+def _owner_column(table: str):
+    return Column(Uuid(as_uuid=False), ForeignKey("users.id", name=f"fk_{table}_owner_id"),
+                  nullable=True, index=True)
+
+
+USER_ROLES = ("user", "model_manager", "admin")
+
+
+class User(Base):
+    """Kullanıcı (SS-03). Passwords are argon2 hashes, never stored or logged in clear.
+
+    Roles: ``user`` (own circuits, jobs and reports), ``model_manager`` (also writes the
+    model registry), ``admin`` (everything, and user management). ``token_version`` is
+    in every token: bumping it (password change, reset, deactivation) revokes them all.
+    """
+
+    __tablename__ = "users"
+    __table_args__ = (CheckConstraint("role IN ('user', 'model_manager', 'admin')", name="ck_users_role"),)
+
+    id = _id_column()
+    email = Column(String(320), nullable=False, unique=True)  # stored lower-case
+    password_hash = Column(String, nullable=False)
+    role = Column(String, nullable=False, default="user")
+    is_active = Column(Boolean, nullable=False, default=True)
+    token_version = Column(Integer, nullable=False, default=0)
+    failed_logins = Column(Integer, nullable=False, default=0)
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class Circuit(Base):
@@ -181,6 +214,7 @@ class AnalysisSession(Base):
         Uuid(as_uuid=False), ForeignKey("circuit_transpilations.id"), nullable=False
     )
     status = Column(String, nullable=False, default="validated")
+    owner_id = _owner_column("analysis_sessions")
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
 
     circuit = relationship("Circuit")
@@ -261,6 +295,7 @@ class SimulationJob(Base):
     model_version_id = Column(Uuid(as_uuid=False), ForeignKey("model_versions.id", name="fk_simulation_jobs_model_version_id"), nullable=True)
     shots = Column(Integer, nullable=False)
     seed = Column(Integer, nullable=False)
+    owner_id = _owner_column("simulation_jobs")
     status = Column(String, nullable=False, default="queued", index=True)
     attempts = Column(Integer, nullable=False, default=0)
     max_attempts = Column(Integer, nullable=False, default=3)
