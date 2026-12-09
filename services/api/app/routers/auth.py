@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app import auth, models
 from app.db import get_db
+from app.limits import limit_login, usage
 from app.schemas.auth import LoginRequest, PasswordChange, SignupRequest, TokenOut, UserOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -24,7 +25,7 @@ def _token(user: models.User) -> TokenOut:
     return TokenOut(access_token=token, expires_in=expires, user=UserOut.model_validate(user))
 
 
-@router.post("/login", response_model=TokenOut)
+@router.post("/login", response_model=TokenOut, dependencies=[Depends(limit_login)])
 def login(body: LoginRequest, db: Session = Depends(get_db)):
     """E-posta ve şifreyle giriş; dönen ``access_token`` ``Authorization: Bearer`` başlığında kullanılır."""
     return _token(auth.authenticate(db, body.email, body.password))
@@ -33,6 +34,14 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 def me(user: models.User = Depends(auth.current_user)):
     return user
+
+
+@router.get("/quota")
+def quota(user: models.User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    """Kota kullanımı (KD-14): bekleyen/çalışan işler ve son 24 saatte başlatılan işler.
+    ``limit: null`` sınır yok demek (admin ya da kapatılmış sınır)."""
+    u = usage(db, user)
+    return {k: v for k, v in u.items() if not k.startswith("_")}
 
 
 @router.post("/password", response_model=TokenOut)
@@ -49,7 +58,7 @@ def change_password(body: PasswordChange, user: models.User = Depends(auth.curre
     return _token(user)
 
 
-@router.post("/signup", response_model=TokenOut, status_code=201)
+@router.post("/signup", response_model=TokenOut, status_code=201, dependencies=[Depends(limit_login)])
 def signup(body: SignupRequest, db: Session = Depends(get_db)):
     if not ALLOW_SIGNUP:
         raise _error(403, "SIGNUP_DISABLED", "Accounts are created by an administrator")

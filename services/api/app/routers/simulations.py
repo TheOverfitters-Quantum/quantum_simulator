@@ -18,6 +18,7 @@ from app import models
 from app.auth import can_see, current_user, has_role
 from app.db import get_db
 from app.jobs import JobQueue, get_queue, get_store, now
+from app.limits import check_job_quota, limit_work
 from app.reports import ReportError, build_report
 from app.schemas.simulations import SimulationJobOut, SimulationRequest, SimulationResult
 from quant_core import storage
@@ -75,11 +76,12 @@ def _get(db: Session, job_id: str, user: models.User) -> models.SimulationJob:
 @router.post("", response_model=SimulationJobOut, status_code=202)
 def start_simulation(
     payload: SimulationRequest, db: Session = Depends(get_db), queue: JobQueue = Depends(get_queue),
-    user: models.User = Depends(current_user),
+    user: models.User = Depends(limit_work()),
 ):
     session = db.get(models.AnalysisSession, payload.analysis_session_id)
     if session is None or not can_see(user, session.owner_id):
         raise _error(404, "SESSION_NOT_FOUND", f"No analysis session {payload.analysis_session_id}")
+    check_job_quota(db, user, 1)
     model_version_id = _pin_model(db, payload)
     job = models.SimulationJob(
         analysis_session_id=payload.analysis_session_id,

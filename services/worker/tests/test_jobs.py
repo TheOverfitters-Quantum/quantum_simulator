@@ -54,6 +54,9 @@ with Session() as db:
                 is_active=True, token_version=0, failed_logins=0)
     db.add(user); db.commit(); db.refresh(user); db.expunge(user)
 app.dependency_overrides[current_user] = lambda: user
+from app.limits import RateLimiter, get_limiter
+import fakeredis
+app.dependency_overrides[get_limiter] = lambda: RateLimiter(fakeredis.FakeRedis())
 r = TestClient(app).post("/circuits/validate", json={"qasm": qasm, "device_id": device})
 print(json.dumps(r.json()))
 """

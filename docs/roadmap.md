@@ -51,6 +51,7 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Tahmin ucu (FR-09, FR-10): kuyrukta `prediction` işi, iş oluşturulurken sabitlenen model sürümü (KD-10)
 - [x] Rapor uçları; PDF/JSON dışa aktarma (FR-12, FR-17): `/simulations/{id}/report`, `report.pdf` (KD-11)
 - [x] Cihaz karşılaştırması: bir devre, birden çok cihaz, modelin tahminine göre sıralama (KD-13)
+- [x] Kullanıcı başına iş kotası ve hız sınırları (KD-14)
 - [ ] Web arayüzü: yükleme, doğrulama, cihaz seçimi, sonuç, geçmiş
 - [x] Kimlik doğrulama ve RBAC (SS-03): JWT, `user` / `model_manager` / `admin`, işlerin sahipliği (KD-12)
 - [ ] **Öğrenme modu** (KD-06)

@@ -31,6 +31,7 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 | `GET /health`, `GET /readiness` | Servis durumu; `readiness` veritabanı, kuyruk (Redis) ve nesne deposunu kontrol eder, biri yoksa 503 |
 | `POST /auth/login` | E-posta + şifre → access token (varsayılan 60 dk) |
 | `GET /auth/me`, `POST /auth/password` | Oturumdaki kullanıcı; şifre değiştirme (eski token'lar geçersiz olur) |
+| `GET /auth/quota` | Kota kullanımı: bekleyen/çalışan işler ve son 24 saatte başlatılan işler |
 | `GET /users`, `POST /users`, `PATCH /users/{id}` | Kullanıcı yönetimi (yalnızca admin): ekleme, rol, devre dışı bırakma, şifre sıfırlama |
 | `POST /circuits/validate` | OpenQASM 2.0/3.0 doğrulama; seçilen cihaza (`device_id`) sığma ve eşleme kontrolü; özellik çıkarımı, fiziksel qubit eşlemesi; PostgreSQL'e kayıt. Geçersiz devrede 422 + hata kodu ve satır |
 | `GET /circuits` | Kullanıcının kendi devre geçmişi |
@@ -51,6 +52,11 @@ bir fiziksel kuantum bilgisayarına bağlı değildir (KD-07).
 **Roller:** `user` kendi devre, iş ve raporlarını yönetir; `model_manager` ayrıca
 registry'ye model kaydeder ve yayımlar; `admin` her şeyi görür ve kullanıcıları yönetir.
 Ayrıntı: KD-12.
+
+**Kotalar ve sınırlar** (admin muaf; değerler `.env`'den, KD-14): kullanıcı başına aynı
+anda 20 bekleyen/çalışan iş, 24 saatte 300 iş (karşılaştırmada cihaz başına bir iş);
+doğrulama, iş ve karşılaştırma başlatma dakikada 60 istek; giriş, adres başına 5
+dakikada 30 deneme. Aşılınca 429 ve `Retry-After` döner.
 
 Henüz yok: web arayüzü. Simülasyon ve metrikler `quant_core`'da hazır, şimdilik veri
 seti üretici üzerinden kullanılıyor (aşağıda). Sıralama için bkz. [docs/roadmap.md](docs/roadmap.md).

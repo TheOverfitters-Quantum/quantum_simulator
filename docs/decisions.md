@@ -784,6 +784,62 @@ worker ve eğitilmiş model).
 * Aynı cihazda farklı transpile ayarlarının (optimizasyon düzeyi, yerleşim)
   karşılaştırılması.
 
+## KD-14 — İş kotaları ve hız sınırları
+
+**Sorun:** Bir kullanıcı tek istekle 10 iş açabiliyor (karşılaştırma). Büyük bir
+devrenin simülasyonu dakikalar sürebiliyor. Doğrulama da isteğin içinde transpile
+ediyor. Sınır olmazsa tek bir kullanıcı ya da betik worker'ları ve API'yi herkes için
+kilitleyebilir.
+
+**Karar:** Biri worker'ları, diğeri API'yi koruyan iki ayrı mekanizma var. Admin
+ikisinden de muaf. Değerler ortam değişkeniyle ayarlanıyor; `0` sınırı kapatıyor.
+
+* **İş kotası** (veritabanından sayılır, çünkü doğruluk kaynağı iş tablosu):
+
+  | Sınır | Varsayılan | Aşılınca |
+  |---|---|---|
+  | Aynı anda bekleyen/çalışan iş | 20 | 429 `QUOTA_ACTIVE_JOBS`, `Retry-After: 30` |
+  | Son 24 saatte başlatılan iş | 300 | 429 `QUOTA_DAILY_JOBS`, `Retry-After` = en eski işin pencereden çıkmasına kalan süre |
+
+  * Karşılaştırma cihaz başına bir iş sayılır. Kontrol, hiçbir iş yapılmadan önce
+    istenen cihaz sayısıyla yapılır.
+  * Kontrol ve kayıt tek işlemde değil; aynı anda gelen iki istek sınırı birkaç iş
+    aşabilir. Bir kota için bu kabul edilebilir; kesin sınır, kullanıcı satırını
+    kilitlemeyi gerektirir ve iş yolunu yavaşlatır.
+  * `GET /auth/quota` kullanımı gösterir; arayüz bunu "3/20 iş" gibi gösterebilir.
+* **Hız sınırı** (Redis'te sabit pencereli sayaç; birden çok API kopyası arasında
+  paylaşılır):
+
+  | Kapsam | Varsayılan | Neye |
+  |---|---|---|
+  | Kullanıcı | dakikada 60 | `POST /circuits/validate`, `POST /simulations`, `POST /comparisons` (toplam) |
+  | İstemci adresi | 5 dakikada 30 | `POST /auth/login`, `POST /auth/signup` |
+
+  * Okuma uçları sınırlanmıyor; iş yapan, yani transpile eden ya da iş açan uçlar
+    sınırlanıyor.
+  * Giriş sınırı, hesap kilitlemesini (KD-12) tamamlar. Kilitleme tek hesaba yönelik
+    denemeyi, adres sınırı çok hesaba yayılan denemeyi durdurur.
+  * **Redis kapalıysa sınırlar atlanır ve loglanır**, istek reddedilmez. Kota ve hesap
+    kilitlemesi veritabanında olduğu için yine geçerlidir. `/readiness` Redis'in
+    kapalı olduğunu 503 ile zaten bildirir.
+* **Proxy arkasında istemci adresi:** Nginx `X-Forwarded-For` başlığını istemcinin
+  gerçek adresiyle yazar; istemcinin gönderdiği başlığı ezer. Uvicorn bu başlığa
+  yalnızca `FORWARDED_ALLOW_IPS`'teki proxy'den gelirse güvenir. Profil 3'te bu değer
+  nginx'in adresi olmalı; yoksa bütün istekler nginx'in adresinden geliyor görünür ve
+  giriş sınırı herkese birden uygulanır.
+
+**Uçtan uca deneme** (gerçek API, worker ve Redis protokolü; düşük sınırlarla):
+* Worker kapalıyken 3 cihazlı karşılaştırma kotayı (3) doldurdu; 4. iş 429 aldı.
+  Worker açılınca işler bitti ve yeni iş kabul edildi.
+* 5/dk sınırında 6. istek 429 ve `Retry-After` aldı; admin etkilenmedi.
+* 6. giriş denemesi 429 aldı.
+* Redis kapatılınca giriş ve doğrulama gecikmesiz geçti; `/readiness` 503 döndü.
+
+**Kapsam dışı (gerekirse sonra):**
+* Qubit ya da shot bütçesi (iş maliyetini daha iyi ölçer, ama iş sayısı şimdilik yeterli).
+* Role göre farklı sınırlar (ör. `model_manager` için daha yüksek).
+* Kota aşımlarının denetim kaydı.
+
 ## Gereksinimlere etkisi
 
 | Madde | Durum | Not |
