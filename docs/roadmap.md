@@ -46,6 +46,14 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Cihaz düzeyinde (grup) konformal kapsama
 - [x] Model registry ve yayımlama akışı (FR-15): model paketi, `model_versions` tablosu, `/models` uçları, kalite kapısı (KD-08)
 
+### Faz 3b — Genelleme ve geçerlilik alanı
+
+- [x] Yayımlanan modelin eğitim alanı dışında ölçülmesi: 27/127/156 qubitlik cihazlar, ECR/CZ kapıları, 10 qubite kadar devreler (`python -m app.ml.domain`, KD-15)
+- [ ] Platform koruması: alan dışı girdiyi etiketle, alan dışında GBM artığını kapat, büyük devrede cihaz düzeyi sınırı göster
+- [ ] Az örnekle yeni cihaza uyarlama (birkaç referans run ile twin yasasını ölçekleme)
+- [ ] Eğitim verisini genişletme: Heron (CZ), Eagle (ECR), 10 qubite kadar devreler
+- [ ] Twin'i yanlış hata ailesine karşı genişletme
+
 ## Faz 4 — Platform
 
 - [x] Tahmin ucu (FR-09, FR-10): kuyrukta `prediction` işi, iş oluşturulurken sabitlenen model sürümü (KD-10)

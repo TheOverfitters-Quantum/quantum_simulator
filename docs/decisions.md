@@ -4,7 +4,7 @@ Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, 
 PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
 maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
 
-Son güncelleme: 2026-12-08 (Faz 3 tamamlandı)
+Son güncelleme: 2026-12-10 (KD-15: modelin geçerlilik alanı)
 
 ---
 
@@ -839,6 +839,124 @@ ikisinden de muaf. Değerler ortam değişkeniyle ayarlanıyor; `0` sınırı ka
 * Qubit ya da shot bütçesi (iş maliyetini daha iyi ölçer, ama iş sayısı şimdilik yeterli).
 * Role göre farklı sınırlar (ör. `model_manager` için daha yüksek).
 * Kota aşımlarının denetim kaydı.
+
+## KD-15 — Modelin geçerlilik alanı
+
+**Sorun:** Yayımlanan paket (`twin_gbm-20261208T182009Z-32a9b60b`) yalnızca 5–7
+qubitlik CX cihazlarında (18 cihaz) ve en çok 5 qubitlik devrelerle eğitildi. Platform
+ise 156 qubite kadar cihaz ve daha büyük devre kabul ediyor. Modelin bu aralığın
+dışında ne kadar tuttuğu ölçülmemişti.
+
+**Yöntem** (`python -m app.ml.domain`):
+* Donmuş paket **yeniden eğitilmeden**, yalnızca test için üretilen veri setlerinde
+  değerlendirildi. Veri setinin shot sayısı paketinkiyle (4096) aynı olmalı; değilse
+  araç hata verir.
+* Her run, paketin kayıtlı eğitim alanına göre etiketlenir:
+  * **Cihaz:** `seen` (eğitimde var), `unseen` (görülmemiş ama aralıkta: aynı kapı,
+    ≤ 7 qubit), `larger` (aynı kapı, en büyük eğitim cihazından büyük), `new_gate`
+    (eğitimde olmayan 2-qubit kapısı, ör. ECR, CZ).
+  * **Devre:** `in_range` (≤ 5 qubit) ya da `larger`.
+* Veri setleri `--min-qubits` ile üretildi (2 örnek × 2 sapma, 4096 shot). Toplam
+  3126 run, 15 cihaz; hiçbiri eğitimde yok:
+
+  | Veri seti | Cihazlar | Devre qubit |
+  |---|---|---|
+  | `dom_small` | yorktown (5q), casablanca, oslo (7q) — CX | 1–7 |
+  | `dom_falcon` | kolkata, mumbai, hanoi, auckland (27q) — CX | 2–10 |
+  | `dom_eagle` | brisbane, sherbrooke, kyiv, osaka (127q) — ECR | 2–10 |
+  | `dom_heron` | torino (133q), fez, marrakesh, kingston (156q) — CZ | 2–10 |
+
+**Sonuçlar — alana göre** (ortalama TVD; "açık" = baseline ile shot gürültüsü tabanı
+arasındaki farkın kapanan kısmı; kapsama = %90 run düzeyi sınır):
+
+| Cihaz / devre | Run | Taban | Baseline | twin | twin_gbm | Kâhin | Açık (twin_gbm / kâhin) | Kapsama | Cihaz düzeyi kapsama |
+|---|---|---|---|---|---|---|---|---|---|
+| unseen / in_range | 342 | 0.0124 | 0.1142 | 0.0364 | 0.0357 | 0.0346 | %77 / %78 | %98 | %100 |
+| unseen / larger | 96 | 0.0360 | 0.2316 | 0.0819 | 0.0828 | 0.0848 | %76 / %75 | %89 | %100 |
+| larger / in_range | 416 | 0.0120 | 0.1061 | 0.0407 | 0.0428 | 0.0342 | %67 / %76 | %95 | %99 |
+| larger / larger | 480 | 0.0584 | 0.2122 | 0.1038 | 0.1054 | 0.0934 | %69 / %77 | %69 | %97 |
+| new_gate / in_range | 832 | 0.0118 | 0.0698 | 0.0296 | 0.0322 | 0.0255 | %65 / %76 | %91 | %97 |
+| new_gate / larger | 960 | 0.0555 | 0.1769 | 0.0866 | 0.0896 | 0.0819 | %72 / %78 | %69 | %97 |
+| **Toplam** | 3126 | 0.0332 | 0.1392 | 0.0623 | 0.0644 | 0.0572 | **%71 / %77** | **%82** | %98 |
+
+Karşılaştırma için eğitim alanı içinde (leave-device-out CV): twin_gbm 0.0384, açığın
+%73'ü (kâhin %75), kapsama %89–91.
+
+**Cihaz grubuna göre:**
+
+| Grup | Run | Baseline | twin | twin_gbm | Kâhin | Açık (twin_gbm / kâhin) | Kapsama |
+|---|---|---|---|---|---|---|---|
+| CX 5q | 114 | 0.1139 | 0.0382 | 0.0373 | 0.0298 | %76 / %84 | %100 |
+| CX 7q | 324 | 0.1491 | 0.0492 | 0.0491 | 0.0511 | %77 / %75 | %94 |
+| CX 27q | 896 | 0.1629 | 0.0745 | 0.0764 | 0.0659 | %69 / %77 | %81 |
+| ECR 127q | 896 | 0.1712 | 0.0653 | 0.0662 | 0.0640 | %79 / %81 | %78 |
+| CZ 133q | 224 | 0.0958 | 0.0640 | 0.0641 | 0.0587 | %53 / %62 | %74 |
+| CZ 156q | 672 | 0.0790 | 0.0520 | 0.0583 | 0.0436 | %43 / %74 | %82 |
+
+**Devre boyutuna göre** %90 sınırın kapsaması: 1–6 qubit %91–100, 7 qubit %85,
+8 qubit %70, 9–10 qubit %48–49. twin_gbm'in baseline'a göre kazancı 2–7 qubitte
+%56–63, 10 qubitte %45. Sıralama (Spearman ρ) çoğu yerde 0.7–0.9, 9–10 qubitte 0.55.
+
+**Bulgular:**
+* **Hata azaltma eğitim alanının dışına taşınıyor.** 15 görülmemiş cihazda twin_gbm
+  açığın %71'ini kapatıyor (kâhin %77); alan içinde bu %73'tü. Cihaz büyüklüğü tek
+  başına sorun değil: 127 qubitlik Eagle (ECR) kâhine en yakın grup (%79 / %81).
+  Twin, her kuplörün hatasını o cihazın bildirdiği kalibrasyondan hesaplıyor ve
+  transpile edilmiş devre cihazın yalnızca birkaç qubitine dokunuyor; bu yüzden
+  cihazın toplam büyüklüğü belirleyici değil.
+* **En zayıf yer Heron (CZ):** açığın %43–53'ü kapanıyor, kâhin %62–74'ünü kapatıyor.
+  Baseline burada zaten daha iyi (Heron'un hataları daha küçük) ve CX'te öğrenilen
+  yasalar CZ'ye tam taşınmıyor. Örneğin fake_fez'de twin_gbm baseline'ı %19 azaltıyor,
+  kâhin %48. IBM'in ücretsiz planındaki cihazlar Heron olduğu için, gerçek cihaz
+  denemesinden önce Heron cihazlarıyla yeniden eğitim gerekiyor.
+* **GBM artığı alan dışında hafifçe zarar veriyor:** twin_gbm hemen her grupta tek
+  başına twin'den biraz kötü (toplam 0.0644'e karşı 0.0623). Fark en çok CZ 156q'de
+  (0.0583'e karşı 0.0520). Artık, eğitim cihazlarının özellik dağılımını öğreniyor;
+  twin'in bilgisi ise kalibrasyondan geliyor ve daha iyi taşınıyor.
+* **Asıl kırılan şey belirsizlik.** Run düzeyindeki %90 sınır, eğitimdeki boyuttaki
+  devrelerde cihaz ne olursa olsun tutuyor (%91–98). Daha büyük devrelerde çöküyor:
+  9–10 qubitte %48–49. Beklenen hata ortalaması 0.042, gerçek ortalama 0.064; yani
+  model büyük devrelerde fazla iyimser. Cihaz düzeyindeki sınır her grupta %96–100
+  tutuyor, ama daha geniş.
+* **fake_hanoi** tek belirgin CX istisnası: twin_gbm %39, kâhin %59. Nedeni
+  incelenmedi.
+* **Sınır:** referans sentetik (KD-04); gizli çarpanlar her cihaz için aynı şekilde
+  çekiliyor. Bu ölçüm modelin yeni cihaz ve devre boyutlarına aktarılmasını ölçer,
+  gerçek donanımdaki başarıyı değil.
+
+**Sonuç — geçerli alan:**
+* Tahmin (twin) 7 qubite kadar CX cihazlarında, 27 qubitlik CX ve 127 qubitlik ECR
+  cihazlarda 10 qubite kadar devrelerde güvenilir. CZ cihazlarında kazanç var ama
+  yarı yarıya.
+* %90 sınır en çok 7 qubitlik devrelerde güvenilir; daha büyük devrelerde cihaz
+  düzeyindeki sınır kullanılmalı.
+
+**Önerilen sonraki adımlar** (her biri ayrıca onaylanacak):
+1. **Platform koruması:** tahmin işinde alanı etiketlemek, alan dışında GBM artığını
+   kapatıp yalnızca twin kullanmak ve büyük devrelerde cihaz düzeyindeki sınırı
+   göstermek.
+2. **Az örnekle cihaz uyarlaması:** yeni bir cihazda birkaç referans run ile twin
+   yasasını yeniden ölçeklemek.
+3. **Eğitim verisini genişletmek:** Heron (CZ), Eagle (ECR) ve 10 qubite kadar
+   devreler.
+
+**Yeniden üretme** (`services/worker` içinde; çıktılar `data/` ve `reports/` altında,
+git'e girmez):
+
+```bash
+D=../../data/datasets
+python -m app.dataset --out $D/dom_small --devices fake_yorktown,fake_casablanca,fake_oslo \
+    --min-qubits 1 --max-qubits 7 --instances 2 --drifts 2
+python -m app.dataset --out $D/dom_falcon --devices fake_kolkata,fake_mumbai,fake_hanoi,fake_auckland \
+    --min-qubits 2 --max-qubits 10 --instances 2 --drifts 2
+python -m app.dataset --out $D/dom_eagle --devices fake_brisbane,fake_sherbrooke,fake_kyiv,fake_osaka \
+    --min-qubits 2 --max-qubits 10 --instances 2 --drifts 2
+python -m app.dataset --out $D/dom_heron --devices fake_torino,fake_fez,fake_marrakesh,fake_kingston \
+    --min-qubits 2 --max-qubits 10 --instances 2 --drifts 2
+python -m app.ml.domain --bundle ../../data/models/twin_gbm-20261208T182009Z-32a9b60b \
+    --oracle --out ../../reports/domain/report.json \
+    --data $D/dom_small $D/dom_falcon $D/dom_eagle $D/dom_heron
+```
 
 ## Gereksinimlere etkisi
 
