@@ -17,7 +17,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app import models
-from app.reports import PLATFORM
+from app.reports import PLATFORM, domain_reasons
 
 COMPARISON_FORMAT_VERSION = "1"
 PENDING = ("queued", "running")
@@ -60,6 +60,7 @@ def _device_row(job: models.SimulationJob, num_qubits: dict[str, int], training_
         "expected_error_tvd": pred.get("expected_error_tvd"),
         "upper_bound_tvd": pred.get("upper_bound_tvd"),
         "reliability": pred.get("reliability"),
+        "domain": pred.get("domain"),  # KD-16; None for jobs predicted before the guard
         "rank": None,
         "baseline_rank": None,
         "distinguishable_from_best": None,
@@ -120,7 +121,15 @@ def _summary(status: str, ranked: list[dict], rows: list[dict], excluded: list[d
                     f"Bildirilen kalibrasyona göre (baseline) en iyi görünen cihaz {base_best['device_id']}; "
                     "modelin tahmininde bu cihaz birinciden ayırt edilemiyor."
                 )
-        unseen = [r["device_id"] for r in ranked if not r["device_seen_in_training"]]
+        outside = [r for r in ranked if domain_reasons(r["domain"])]
+        if outside:
+            lines.append(
+                f"{len(outside)}/{len(ranked)} cihazda tahmin modelin eğitim alanının dışında: "
+                + "; ".join(f"{r['device_id']} ({', '.join(domain_reasons(r['domain']))})" for r in outside)
+                + ". Bu cihazlarda yalnızca öğrenilmiş gürültü modeli (twin) kullanıldı (KD-16)."
+            )
+        unseen = [r["device_id"] for r in ranked
+                  if not r["device_seen_in_training"] and not domain_reasons(r["domain"])]
         if unseen:
             lines.append(
                 f"{len(unseen)}/{len(ranked)} cihaz modelin eğitim verisinde yok ({', '.join(unseen)}); "
@@ -243,7 +252,8 @@ def render_pdf(view: dict) -> bytes:
             rank, r["device_id"], _fmt(r["num_qubits"]),
             f"{_fmt(r['transpiled']['depth'])} / {_fmt(r['transpiled']['two_qubit_gate_count'])}",
             _fmt(r["predicted_tvd"]), _fmt(r["expected_error_tvd"]), _fmt(r["upper_bound_tvd"]),
-            _fmt(r["baseline_tvd"]), "evet" if r["device_seen_in_training"] else "hayır",
+            _fmt(r["baseline_tvd"]),
+            "alan dışı" if domain_reasons(r["domain"]) else ("evet" if r["device_seen_in_training"] else "hayır"),
             STATUS_LABELS.get(r["status"], r["status"]) + (f" ({r['error_code']})" if r["error_code"] else ""),
         ])
     table_widths = [9 * mm, 26 * mm, 12 * mm, 19 * mm, 17 * mm, 17 * mm, 15 * mm, 17 * mm, 17 * mm, 21 * mm]

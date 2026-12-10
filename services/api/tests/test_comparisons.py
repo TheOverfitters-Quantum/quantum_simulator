@@ -25,7 +25,7 @@ def start(client, devices=DEVICES, qasm=GHZ4, **kw):
     return client.post("/comparisons", json={"qasm": qasm, "device_ids": devices, **kw})
 
 
-def finish(session_factory, comparison_id, numbers: dict, failed=()):
+def finish(session_factory, comparison_id, numbers: dict, failed=(), domains=None):
     """Leave the comparison's jobs as a worker would: device -> (predicted, baseline, expected error)."""
     t0 = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
     with session_factory() as db:
@@ -40,7 +40,8 @@ def finish(session_factory, comparison_id, numbers: dict, failed=()):
             job.status = "succeeded"
             job.metrics = {
                 "prediction_vs_ideal": {"tvd": pred}, "baseline_vs_ideal": {"tvd": base},
-                "prediction": {"expected_error_tvd": err, "upper_bound_tvd": 2 * err, "reliability": 0.5},
+                "prediction": {"expected_error_tvd": err, "upper_bound_tvd": 2 * err, "reliability": 0.5,
+                               "domain": (domains or {}).get(device)},
             }
         db.commit()
 
@@ -163,3 +164,27 @@ def test_comparisons_are_private(client, model, login):
     assert client.get("/comparisons").json()[0]["device_ids"] == DEVICES
     assert admin.get(f"/comparisons/{view['id']}").status_code == 200
     assert other.get(f"/simulations/{view['devices'][0]['job_id']}").status_code == 404
+
+
+def test_out_of_domain_devices_are_named(client, model, session_factory):
+    """KD-16: a device outside the model's training domain is named with the reason."""
+    view = start(client).json()
+    finish(session_factory, view["id"], {
+        "fake_kolkata": (0.040, 0.060, 0.010),
+        "fake_lima": (0.050, 0.070, 0.010),
+        "fake_manila": (0.120, 0.030, 0.010),
+    }, domains={
+        "fake_kolkata": {"device": "larger", "circuit": "larger", "in_domain": False,
+                         "correction": "twin", "bound": "device"},
+        "fake_lima": {"device": "unseen", "circuit": "in_range", "in_domain": True,
+                      "correction": "twin_gbm", "bound": "run"},
+    })
+    view = client.get(f"/comparisons/{view['id']}").json()
+    rows = {d["device_id"]: d for d in view["devices"]}
+    assert rows["fake_kolkata"]["domain"]["correction"] == "twin" and rows["fake_manila"]["domain"] is None
+    summary = " ".join(view["summary"])
+    assert ("1/3 cihazda tahmin modelin eğitim alanının dışında: fake_kolkata (cihaz, eğitimdeki cihazlardan "
+            "daha çok qubitli, devre, eğitimdeki devrelerden daha çok qubitli)") in summary
+    # the in-domain unseen device keeps the ordinary note; kolkata is not repeated there
+    assert "1/3 cihaz modelin eğitim verisinde yok (fake_lima)" in summary
+    assert client.get(f"/comparisons/{view['id']}/report.pdf").status_code == 200

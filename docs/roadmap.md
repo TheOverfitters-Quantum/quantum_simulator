@@ -49,7 +49,8 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 ### Faz 3b — Genelleme ve geçerlilik alanı
 
 - [x] Yayımlanan modelin eğitim alanı dışında ölçülmesi: 27/127/156 qubitlik cihazlar, ECR/CZ kapıları, 10 qubite kadar devreler (`python -m app.ml.domain`, KD-15)
-- [ ] Platform koruması: alan dışı girdiyi etiketle, alan dışında GBM artığını kapat, büyük devrede cihaz düzeyi sınırı göster
+- [x] Platform koruması: alan dışı girdiyi etiketle, alan dışında GBM artığını kapat, büyük devrede cihaz düzeyi sınırı göster (KD-16)
+- [ ] Hata seviyesi modelinin büyük devrelerde de beklenen hatayı izlemesi (karşılaştırmadaki ayırt edilebilirlik eşiği buna bağlı)
 - [ ] Az örnekle yeni cihaza uyarlama (birkaç referans run ile twin yasasını ölçekleme)
 - [ ] Eğitim verisini genişletme: Heron (CZ), Eagle (ECR), 10 qubite kadar devreler
 - [ ] Twin'i yanlış hata ailesine karşı genişletme

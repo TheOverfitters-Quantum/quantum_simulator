@@ -52,7 +52,12 @@ def test_frozen_bundle_report(bundle, outside, tmp_path):
     assert {r["domain"]["circuit"] for r in runs} == {"in_range", "larger"}
     assert {r["device_gate"] for r in runs} == {"cx", "cz"}
     o = rep["overall"]
-    assert set(o["tvd"]) == {"baseline", "readout_fix", "twin", "twin_gbm"}
+    assert set(o["tvd"]) == {"baseline", "readout_fix", "twin", "twin_gbm", "guarded"}
+    # every run is outside the domain here (larger CX device, or CZ): the twin is served
+    assert all(r["tvd"]["guarded"] == r["tvd"]["twin"] for r in runs)
+    assert all(r["uncertainty"]["upper_guarded"] == r["uncertainty"]["upper_device"]
+               for r in runs if r["domain"]["circuit"] == "larger")
+    assert 0 <= o["uncertainty"]["coverage_guarded"] <= 1
     assert all(0 <= v <= 1 for v in o["tvd"].values())
     assert 0 <= o["uncertainty"]["coverage"] <= 1
     assert set(rep["by_num_qubits"]) == {3, 4}

@@ -4,7 +4,7 @@ Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, 
 PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
 maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
 
-Son güncelleme: 2026-12-10 (KD-15: modelin geçerlilik alanı)
+Son güncelleme: 2026-12-10 (KD-16: eğitim alanı dışında tahmin koruması)
 
 ---
 
@@ -936,7 +936,7 @@ Karşılaştırma için eğitim alanı içinde (leave-device-out CV): twin_gbm 0
 **Önerilen sonraki adımlar** (her biri ayrıca onaylanacak):
 1. **Platform koruması:** tahmin işinde alanı etiketlemek, alan dışında GBM artığını
    kapatıp yalnızca twin kullanmak ve büyük devrelerde cihaz düzeyindeki sınırı
-   göstermek.
+   göstermek (KD-16'da yapıldı).
 2. **Az örnekle cihaz uyarlaması:** yeni bir cihazda birkaç referans run ile twin
    yasasını yeniden ölçeklemek.
 3. **Eğitim verisini genişletmek:** Heron (CZ), Eagle (ECR) ve 10 qubite kadar
@@ -959,6 +959,76 @@ python -m app.ml.domain --bundle ../../data/models/twin_gbm-20261208T182009Z-32a
     --oracle --out ../../reports/domain/report.json \
     --data $D/dom_small $D/dom_falcon $D/dom_eagle $D/dom_heron
 ```
+
+## KD-16 — Eğitim alanı dışında tahmin koruması
+
+**Sorun (KD-15):** Model eğitim alanının dışında da hatayı düşürüyor, ama iki yerde
+bozuluyor:
+* GBM artığı alan dışında hafifçe zarar veriyor.
+* %90 run düzeyi sınır büyük devrelerde tutmuyor: 9–10 qubitte %48–49.
+
+Platform bunu kullanıcıya söylemiyordu.
+
+**Karar:**
+* Her tahmin modelin eğitim alanına göre etiketlenir (`app/ml/guard.py`). Alan
+  paketin metadata'sından okunur; worker modeli yüklerken bir kez hesaplar.
+  Etiketlerin tanımı KD-15'teki gibidir.
+* **Kural:**
+
+  | Cihaz | Devre | Sunulan dağılım | Gösterilen üst sınır |
+  |---|---|---|---|
+  | `seen`, `unseen` | `in_range` | twin_gbm (değişmedi) | run düzeyi (değişmedi) |
+  | `larger`, `new_gate` | `in_range` | yalnızca twin | run düzeyi |
+  | herhangi | `larger` | yalnızca twin | cihaz düzeyi |
+
+* **Beklenen hata ve güvenilirlik skoru değişmez.** Belirsizlik modeli twin_gbm'in
+  çıktısı üzerinde kalibre edildi; bu yüzden hep twin_gbm'in çıktısıyla hesaplanıyor.
+  Alan dışında twin'in hatası twin_gbm'inkinden biraz küçük olduğu için sınır temkinli
+  tarafta kalıyor.
+* **Kuralın ayarlanan bir parametresi yok:** paketin zaten hesapladığı çıktılar
+  arasında seçim yapıyor.
+* **İş metrikleri:** `metrics.prediction.domain` alanı eklendi:
+  `{device, circuit, in_domain, correction, bound}`. Korumadan önce tamamlanmış
+  işlerde bu alan yok (`null`).
+* **API:**
+  * Tek iş raporunun özeti, tahminin neden alan dışında olduğunu ve cihaz düzeyindeki
+    sınırın neden gösterildiğini söylüyor.
+  * Karşılaştırma özeti alan dışındaki cihazları nedeniyle sayıyor; JSON satırlarına
+    `domain` alanı eklendi.
+  * Karşılaştırma PDF'inin "Eğitimde" sütunu bu cihazlar için "alan dışı" gösteriyor.
+* **Eski paketler:** Metadata'sında eğitim alanı okunamayan bir paket korumasız
+  çalışır; worker bunu uyarı olarak loglar.
+
+**Sonuç** (KD-15'in 3126 run'ı; "korumalı" = platformun yeni sunduğu):
+
+| Alan | Run | TVD (twin_gbm → korumalı) | Açık | %90 sınır kapsaması | Ortalama sınır genişliği |
+|---|---|---|---|---|---|
+| unseen / in_range | 342 | 0.0357 → 0.0357 | %77 → %77 | %98 → %98 | 0.072 → 0.072 |
+| unseen / larger | 96 | 0.0828 → 0.0819 | %76 → %77 | %89 → %100 | 0.118 → 0.229 |
+| larger / in_range | 416 | 0.0428 → 0.0407 | %67 → %69 | %95 → %94 | 0.084 → 0.084 |
+| larger / larger | 480 | 0.1054 → 0.1038 | %69 → %70 | %69 → %97 | 0.120 → 0.232 |
+| new_gate / in_range | 832 | 0.0322 → 0.0296 | %65 → %69 | %91 → %91 | 0.058 → 0.058 |
+| new_gate / larger | 960 | 0.0896 → 0.0866 | %72 → %74 | %69 → %97 | 0.104 → 0.201 |
+| **Toplam** | 3126 | 0.0644 → **0.0623** | %71 → **%73** | %82 → **%95** | 0.088 → 0.139 |
+
+* **Kapsama geri geldi:** 9–10 qubitlik devrelerde %48–49'dan %93–97'ye çıktı. Bedeli,
+  büyük devrelerde sınırın yaklaşık iki kat genişlemesi.
+* **Hata biraz düştü,** en çok CZ 156q'de: 0.0583 → 0.0520, açığın %43'ünden %56'sına.
+* **Eğitim alanı içinde hiçbir şey değişmedi** (unseen / in_range satırı).
+* **Uyarı:** Kural KD-15'in bulgularına göre seçildi ve aynı veride ölçüldü.
+  Ayarlanmış bir parametresi olmadığı için aşırı uyum riski küçük, ama bu bağımsız bir
+  doğrulama değil. Bir sonraki eğitimden sonra yeni alan dışı setlerde yeniden
+  ölçülmeli.
+
+**Bilinen sınırlar:**
+* Beklenen hata büyük devrelerde hâlâ olduğundan küçük; yalnızca sınır düzeltildi.
+* Karşılaştırmadaki "ayırt edilemiyor" eşiği beklenen hatayı kullanıyor. Bu yüzden
+  büyük devrelerde cihazlar olduğundan kolay ayırt edilmiş görünebilir. Asıl çözüm,
+  hata seviyesi modelini büyük devrelerle eğitmek (yol haritası, Faz 3b).
+* 6–8 qubitte cihaz düzeyindeki sınır gereğinden temkinli: kapsama %98–99.
+
+**Yeniden üretme:** KD-15'teki komutların son satırı. `--oracle` gerekmez; tabloda
+`guarded` sütunu ve `korumalı` kapsaması yer alır.
 
 ## Gereksinimlere etkisi
 

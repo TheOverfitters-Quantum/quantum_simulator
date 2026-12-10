@@ -95,6 +95,20 @@ def _model(db: Session, job: models.SimulationJob, device_id: str) -> Optional[d
     }
 
 
+def domain_reasons(domain: Optional[dict]) -> list[str]:
+    """Why a prediction falls outside the model's training domain (KD-16), in Turkish."""
+    if not domain:
+        return []
+    reasons = []
+    if domain.get("device") == "larger":
+        reasons.append("cihaz, eğitimdeki cihazlardan daha çok qubitli")
+    if domain.get("device") == "new_gate":
+        reasons.append("cihazın 2-qubit kapısı eğitimdeki cihazlarda yok")
+    if domain.get("circuit") == "larger":
+        reasons.append("devre, eğitimdeki devrelerden daha çok qubitli")
+    return reasons
+
+
 def _summary(device_id: str, metrics: dict, model: Optional[dict]) -> list[str]:
     lines = []
     b = metrics.get("baseline_vs_ideal")
@@ -104,13 +118,22 @@ def _summary(device_id: str, metrics: dict, model: Optional[dict]) -> list[str]:
             "(baseline: cihazın bildirdiği kalibrasyonla Qiskit Aer)."
         )
     p = metrics.get("prediction")
+    domain = (p or {}).get("domain")
     if p:
         coverage = round(100 * p["coverage_target"])
-        lines.append(
-            f"Model tahmininin beklenen hatası TVD ≈ {p['expected_error_tvd']:.3f}; gerçek hatanın "
-            f"%{coverage} olasılıkla {p['upper_bound_tvd']:.3f} altında kalması beklenir "
-            f"(cihaz düzeyinde garanti: {p['upper_bound_tvd_device']:.3f})."
-        )
+        if domain and domain.get("bound") == "device":
+            lines.append(
+                f"Model tahmininin beklenen hatası TVD ≈ {p['expected_error_tvd']:.3f}, ama bu devre boyutunda "
+                "beklenen hata olduğundan küçük çıkıyor. Bu yüzden sınır olarak daha geniş olan cihaz düzeyindeki "
+                f"sınır gösteriliyor: gerçek hatanın %{coverage} olasılıkla {p['upper_bound_tvd']:.3f} altında "
+                "kalması beklenir."
+            )
+        else:
+            lines.append(
+                f"Model tahmininin beklenen hatası TVD ≈ {p['expected_error_tvd']:.3f}; gerçek hatanın "
+                f"%{coverage} olasılıkla {p['upper_bound_tvd']:.3f} altında kalması beklenir "
+                f"(cihaz düzeyinde garanti: {p['upper_bound_tvd_device']:.3f})."
+            )
         lines.append(
             f"Güvenilirlik skoru {p['reliability']:.2f}: 1'e yakınsa tahmin örnekleme gürültüsü sınırında, "
             "0'a yakınsa model hatası baskın."
@@ -118,7 +141,14 @@ def _summary(device_id: str, metrics: dict, model: Optional[dict]) -> list[str]:
         pb = metrics.get("prediction_vs_baseline")
         if pb:
             lines.append(f"Modelin düzeltmesi baseline dağılımını TVD = {pb['tvd']:.3f} kadar değiştiriyor.")
-    if model and not model["device_seen_in_training"]:
+    reasons = domain_reasons(domain)
+    if reasons:
+        lines.append(
+            "Bu tahmin modelin eğitim alanının dışında: " + "; ".join(reasons) + ". Burada yalnızca cihazın "
+            "kalibrasyonundan hesaplanan öğrenilmiş gürültü modeli (twin) kullanıldı; eğitim cihazlarına "
+            "uyarlanmış düzeltme katmanı kapatıldı (KD-16)."
+        )
+    elif model and not model["device_seen_in_training"]:
         lines.append("Bu cihaz modelin eğitim verisinde yok; tahmin görülmemiş cihaza genellemedir.")
     return lines
 
