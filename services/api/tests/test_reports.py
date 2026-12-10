@@ -99,3 +99,20 @@ def test_report_needs_a_finished_job(client):
         r = client.get(f"/simulations/{job_id}/{path}")
         assert r.status_code == 409 and r.json()["detail"]["code"] == "JOB_NOT_FINISHED"
     assert client.get("/simulations/00000000-0000-0000-0000-000000000000/report").status_code == 404
+
+
+def test_out_of_domain_prediction_is_explained(client, finished_job, session_factory):
+    """KD-16: the summary says why the prediction is outside the training domain and
+    that the wider device-level bound is shown."""
+    with session_factory() as db:
+        job = db.get(models.SimulationJob, finished_job)
+        metrics = dict(job.metrics)
+        metrics["prediction"] = {**metrics["prediction"], "upper_bound_tvd": 0.14, "domain": {
+            "device": "new_gate", "circuit": "larger", "in_domain": False, "correction": "twin", "bound": "device"}}
+        job.metrics = metrics
+        db.commit()
+    text = " ".join(client.get(f"/simulations/{finished_job}/report").json()["summary"])
+    assert "cihaz düzeyindeki sınır gösteriliyor" in text and "0.140" in text
+    assert "eğitim alanının dışında: cihazın 2-qubit kapısı eğitimdeki cihazlarda yok; devre" in text
+    assert "eğitim verisinde yok" not in text
+    assert client.get(f"/simulations/{finished_job}/report.pdf").status_code == 200

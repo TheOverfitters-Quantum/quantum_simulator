@@ -51,6 +51,7 @@ class DatasetConfig:
     families: tuple[str, ...] | None = None
     drift_spec: simulation.DriftSpec = simulation.DriftSpec()
     systematic_spec: simulation.SystematicSpec = simulation.SystematicSpec()
+    min_qubits: int = 1  # > 1: test-only sets of larger circuits (domain of validity)
 
 
 def _dumps(obj) -> str:
@@ -109,6 +110,7 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
         instances=config.instances,
         seed=config.seed,
         families=list(config.families) if config.families else None,
+        min_qubits=config.min_qubits,
     )
     log(f"{len(suite)} benchmark devresi, {len(config.devices)} cihaz, cihaz başına {config.drifts_per_device} drift")
 
@@ -252,6 +254,7 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--devices", default=",".join(DEFAULT_DEVICES), help="virgülle ayrılmış fake backend adları")
     p.add_argument("--max-qubits", type=int, default=5)
+    p.add_argument("--min-qubits", type=int, default=1, help="en küçük devre boyutu (yalnızca test setleri için)")
     p.add_argument("--instances", type=int, default=3)
     p.add_argument("--drifts", type=int, default=2, help="cihaz başına drift örneği")
     p.add_argument("--shots", type=int, default=simulation.DEFAULT_SHOTS)
@@ -270,9 +273,12 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
         help="cihaz başına gizli çarpanın log-normal σ'sı (varsayılan: senaryonunki)",
     )
     a = p.parse_args(argv)
+    if not 1 <= a.min_qubits <= a.max_qubits:
+        p.error("--min-qubits 1 ile --max-qubits arasında olmalı")
     config = DatasetConfig(
         devices=tuple(d.strip() for d in a.devices.split(",") if d.strip()),
         max_qubits=a.max_qubits,
+        min_qubits=a.min_qubits,
         instances=a.instances,
         drifts_per_device=a.drifts,
         shots=a.shots,
