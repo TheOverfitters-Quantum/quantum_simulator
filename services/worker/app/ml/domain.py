@@ -15,7 +15,9 @@ in or out of range; device seen, same gate family, or new gate family), and the
 report is broken down by those tags, by circuit size and by device. Besides the
 error of each method, it reports how the uncertainty (FR-10) holds up: if the
 expected error and the 90% bound still track the real error out of range, the
-platform can warn instead of refusing.
+platform can warn instead of refusing. ``guarded`` is what the platform serves
+(KD-16): twin_gbm inside the training domain, the twin alone outside it, and the
+device-level bound for circuits larger than the training ones.
 
 Example::
 
@@ -37,52 +39,10 @@ import numpy as np
 from app.ml import uncertainty as U
 from app.ml.data import load_dataset
 from app.ml.features import build_views, rebase_views
+from app.ml.guard import classify, device_profile, policy, training_domain  # noqa: F401 (re-exported)
 from app.ml.registry import Predictor, load_bundle
 from app.ml.uncertainty import shot_noise_floor
 from quant_core.metrics import tvd
-
-METHODS = ("baseline", "readout_fix", "twin", "twin_gbm")
-TWO_Q_GATES = ("cx", "ecr", "cz")
-
-
-# --- training domain ---------------------------------------------------------
-
-
-def device_profile(device_id: str) -> dict:
-    """Size and native two-qubit gate(s) of a device, from its backend."""
-    from quant_core.calibration import get_backend
-
-    backend = get_backend(device_id)
-    gates = sorted(g for g in backend.target.operation_names if g in TWO_Q_GATES)
-    return {"num_qubits": backend.num_qubits, "two_qubit_gates": gates}
-
-
-def training_domain(meta: dict) -> dict:
-    """What a bundle was trained on, from its metadata (no dataset needed)."""
-    devices = list(meta["training"]["devices"])
-    profiles = {d: device_profile(d) for d in devices}
-    sizes = [p["num_qubits"] for p in profiles.values()]
-    return {
-        "devices": devices,
-        "max_circuit_qubits": int(meta["training"]["dataset_config"]["max_qubits"]),
-        "device_qubits": [min(sizes), max(sizes)],
-        "two_qubit_gates": sorted({g for p in profiles.values() for g in p["two_qubit_gates"]}),
-    }
-
-
-def classify(device_id: str, num_qubits: int, domain: dict, profile: dict) -> dict:
-    """Where one (circuit, device) falls relative to the training data."""
-    if device_id in domain["devices"]:
-        device = "seen"
-    elif not set(profile["two_qubit_gates"]) <= set(domain["two_qubit_gates"]):
-        device = "new_gate"
-    elif profile["num_qubits"] > domain["device_qubits"][1]:
-        device = "larger"
-    else:
-        device = "unseen"
-    circuit = "in_range" if num_qubits <= domain["max_circuit_qubits"] else "larger"
-    return {"device": device, "circuit": circuit}
-
 
 # --- evaluation --------------------------------------------------------------
 
@@ -127,7 +87,12 @@ def evaluate_bundle(predictor: Predictor, meta: dict, dataset, oracle=None, log=
     for i, v in enumerate(views):
         r = v.run
         n = r.circuit_features["num_qubits"]
-        dists = {"baseline": r.baseline, "readout_fix": v.fix, "twin": twin_preds[i], "twin_gbm": preds[i]}
+        tags = classify(r.device_id, n, domain, profiles[r.device_id])
+        pol = policy(tags)
+        guarded = preds[i] if pol["correction"] == "twin_gbm" else twin_preds[i]
+        upper_guarded = sc["upper"][i] if pol["bound"] == "run" else sc["upper_device"][i]
+        dists = {"baseline": r.baseline, "readout_fix": v.fix, "twin": twin_preds[i], "twin_gbm": preds[i],
+                 "guarded": guarded}
         if oracle is not None:
             dists["oracle"] = oracle.predict(r)
         true = tvd(preds[i], r.reference)
@@ -140,7 +105,7 @@ def evaluate_bundle(predictor: Predictor, meta: dict, dataset, oracle=None, log=
             "num_qubits": n,
             "active_qubits": len(r.transpile["active_qubits"]),
             "two_qubit_gates": r.transpile["two_qubit_gate_count"],
-            "domain": classify(r.device_id, n, domain, profiles[r.device_id]),
+            "domain": tags,
             "floor": shot_noise_floor(r.reference, r.shots),
             "tvd": {m: tvd(d, r.reference) for m, d in dists.items()},
             "uncertainty": {
@@ -148,6 +113,8 @@ def evaluate_bundle(predictor: Predictor, meta: dict, dataset, oracle=None, log=
                 "upper": float(sc["upper"][i]),
                 "upper_device": float(sc["upper_device"][i]),
                 "true": true,
+                "upper_guarded": float(upper_guarded),
+                "true_guarded": tvd(guarded, r.reference),
             },
         })
     return rows
@@ -181,6 +148,11 @@ def summary(rows: list[dict]) -> dict:
             "coverage_device_bound": float(np.mean(
                 [r["uncertainty"]["true"] <= r["uncertainty"]["upper_device"] for r in rows]
             )),
+            "coverage_guarded": float(np.mean(
+                [r["uncertainty"]["true_guarded"] <= r["uncertainty"]["upper_guarded"] for r in rows]
+            )),
+            "mean_upper": float(np.mean([r["uncertainty"]["upper"] for r in rows])),
+            "mean_upper_guarded": float(np.mean([r["uncertainty"]["upper_guarded"] for r in rows])),
         },
     }
 
@@ -207,7 +179,7 @@ def report(rows: list[dict], meta: dict) -> dict:
 
 def format_report(rep: dict) -> str:
     methods = list(rep["overall"]["tvd"])
-    head = f"{'':34}{'run':>6}{'floor':>8}" + "".join(f"{m:>12}" for m in methods) + f"{'kazanç':>9}{'kapsama':>9}{'ρ':>6}"
+    head = f"{'':34}{'run':>6}{'floor':>8}" + "".join(f"{m:>12}" for m in methods) + f"{'kazanç':>9}{'kapsama':>9}{'korumalı':>10}{'ρ':>6}"
     lines = [f"Paket: {rep['bundle_id']}", f"Eğitim alanı: {json.dumps(rep['training_domain'], ensure_ascii=False)}", head]
 
     def row(name, b):
@@ -216,7 +188,7 @@ def format_report(rep: dict) -> str:
         rho = u["spearman"]
         lines.append(
             f"{str(name)[:34]:34}{b['runs']:>6}{b['floor']:>8.4f}" + "".join(f"{t[m]:>12.4f}" for m in methods)
-            + f"{b['improvement_vs_baseline']['twin_gbm']:>9.0%}{u['coverage']:>9.0%}"
+            + f"{b['improvement_vs_baseline']['twin_gbm']:>9.0%}{u['coverage']:>9.0%}{u['coverage_guarded']:>10.0%}"
             + (f"{rho:>6.2f}" if rho == rho else f"{'—':>6}")
         )
 
@@ -226,7 +198,8 @@ def format_report(rep: dict) -> str:
         lines.append(f"-- {title}")
         for k, b in rep[key].items():
             row(f"  {k}", b)
-    lines.append("kazanç: twin_gbm'in baseline'a göre TVD azalması; kapsama: %90 run düzeyi sınır; ρ: Spearman")
+    lines.append("kazanç: twin_gbm'in baseline'a göre TVD azalması; kapsama: %90 run düzeyi sınır; "
+                 "korumalı: platformun gösterdiği sınırın (KD-16) korumalı tahmini kapsaması; ρ: Spearman")
     return "\n".join(lines)
 
 

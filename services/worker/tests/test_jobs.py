@@ -289,6 +289,8 @@ def test_prediction_job(env, bundle):
     m = row["metrics"]
     assert 0 < m["prediction"]["expected_error_tvd"] <= m["prediction"]["upper_bound_tvd"]
     assert 0 <= m["prediction"]["reliability"] <= 1 and m["prediction"]["model_shots"] == 1024
+    dom = m["prediction"]["domain"]  # the guard ran against the bundle's training domain (KD-16)
+    assert dom["device"] in ("seen", "unseen", "larger", "new_gate") and dom["correction"] in ("twin", "twin_gbm")
     assert {"prediction_vs_baseline", "prediction_vs_ideal", "baseline_vs_ideal"} <= set(m)
     assert row["info"]["model"]["id"] == mv_id
     assert jobs.status(ids[1])["status"] == "succeeded"

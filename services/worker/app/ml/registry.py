@@ -132,7 +132,16 @@ class Predictor:
             ideal=S.ideal_distribution(qc), baseline=baseline, reference=None,
         )
 
-    def predict(self, qasm: str, device_id: str) -> dict:
+    def predict(self, qasm: str, device_id: str, domain: dict | None = None) -> dict:
+        """Corrected distribution and its uncertainty for one circuit on one device.
+
+        With ``domain`` (``guard.training_domain`` of this bundle's metadata) the run is
+        tagged against the training data and the KD-16 guard applies: outside the
+        domain the twin alone is served, and for circuits larger than the training
+        ones the device-level bound is served as the upper bound.
+        """
+        from app.ml import guard
+
         run = self.make_run(qasm, device_id)
         try:
             view = build_view(run, device_table(self.twin.calibrations[device_id]))
@@ -146,17 +155,27 @@ class Predictor:
             self.twin.circuits_qasm.pop(run.circuit_id, None)
             for key in [k for k in self.twin._tcache if k[0] == run.circuit_id]:
                 del self.twin._tcache[key]
+        served, upper = pred, float(sc["upper"][0])
+        info = None
+        if domain is not None:
+            tags = guard.classify(device_id, run.circuit_features["num_qubits"], domain)
+            info = {**tags, **guard.policy(tags)}
+            if info["correction"] == "twin":
+                served = twin_pred
+            if info["bound"] == "device":
+                upper = float(sc["upper_device"][0])
         return {
             "device_id": device_id,
             "circuit_hash": run.circuit_id,
-            "distribution": pred.to_dict(),
+            "distribution": served.to_dict(),
             "baseline": run.baseline.to_dict(),
             "ideal": run.ideal.to_dict(),
             "expected_error_tvd": float(sc["expected"][0]),
-            "upper_bound_tvd": float(sc["upper"][0]),
+            "upper_bound_tvd": upper,
             "upper_bound_tvd_device": float(sc["upper_device"][0]),
             "coverage_target": 1 - self.uncertainty.alpha,
             "reliability": float(sc["reliability"][0]),
+            "domain": info,
         }
 
 
@@ -355,7 +374,9 @@ def _cmd_train(a) -> None:
 def _cmd_predict(a) -> None:
     predictor, meta = load_bundle(a.bundle)
     qasm = Path(a.qasm).read_text(encoding="utf-8")
-    result = predictor.predict(qasm, a.device)
+    from app.ml.guard import training_domain
+
+    result = predictor.predict(qasm, a.device, domain=training_domain(meta))
     result["bundle_id"] = meta["bundle_id"]
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
