@@ -915,9 +915,11 @@ Karşılaştırma için eğitim alanı içinde (leave-device-out CV): twin_gbm 0
   twin'in bilgisi ise kalibrasyondan geliyor ve daha iyi taşınıyor.
 * **Asıl kırılan şey belirsizlik.** Run düzeyindeki %90 sınır, eğitimdeki boyuttaki
   devrelerde cihaz ne olursa olsun tutuyor (%91–98). Daha büyük devrelerde çöküyor:
-  9–10 qubitte %48–49. Beklenen hata ortalaması 0.042, gerçek ortalama 0.064; yani
-  model büyük devrelerde fazla iyimser. Cihaz düzeyindeki sınır her grupta %96–100
-  tutuyor, ama daha geniş.
+  9–10 qubitte %48–49. Nedeni, beklenen hatanın devre büyüdükçe doyması: 10 qubitte
+  model 0.057 bekliyor, gerçek hata 0.137. Hata seviyesi modeli en çok 5 qubitlik
+  devreler görmüş; daha büyük devrelerde hatanın büyümesini tahmin edemiyor. Cihaz
+  düzeyindeki sınır daha geniş olduğu için daha iyi dayanıyor: her cihaz grubunda
+  %96–100, 10 qubitte %92.
 * **fake_hanoi** tek belirgin CX istisnası: twin_gbm %39, kâhin %59. Nedeni
   incelenmedi.
 * **Sınır:** referans sentetik (KD-04); gizli çarpanlar her cihaz için aynı şekilde
@@ -928,8 +930,8 @@ Karşılaştırma için eğitim alanı içinde (leave-device-out CV): twin_gbm 0
 * Tahmin (twin) 7 qubite kadar CX cihazlarında, 27 qubitlik CX ve 127 qubitlik ECR
   cihazlarda 10 qubite kadar devrelerde güvenilir. CZ cihazlarında kazanç var ama
   yarı yarıya.
-* %90 sınır en çok 7 qubitlik devrelerde güvenilir; daha büyük devrelerde cihaz
-  düzeyindeki sınır kullanılmalı.
+* %90 sınır 6 qubite kadarki devrelerde güvenilir (7 qubitte %85); daha büyük
+  devrelerde cihaz düzeyindeki sınır kullanılmalı.
 
 **Önerilen sonraki adımlar** (her biri ayrıca onaylanacak):
 1. **Platform koruması:** tahmin işinde alanı etiketlemek, alan dışında GBM artığını

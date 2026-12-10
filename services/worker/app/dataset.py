@@ -273,6 +273,8 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
         help="cihaz başına gizli çarpanın log-normal σ'sı (varsayılan: senaryonunki)",
     )
     a = p.parse_args(argv)
+    if not 1 <= a.min_qubits <= a.max_qubits:
+        p.error("--min-qubits 1 ile --max-qubits arasında olmalı")
     config = DatasetConfig(
         devices=tuple(d.strip() for d in a.devices.split(",") if d.strip()),
         max_qubits=a.max_qubits,

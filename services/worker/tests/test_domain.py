@@ -55,7 +55,7 @@ def test_frozen_bundle_report(bundle, outside, tmp_path):
     assert set(o["tvd"]) == {"baseline", "readout_fix", "twin", "twin_gbm"}
     assert all(0 <= v <= 1 for v in o["tvd"].values())
     assert 0 <= o["uncertainty"]["coverage"] <= 1
-    assert set(rep["by_num_qubits"]) == {3, 4} or set(rep["by_num_qubits"]) == {"3", "4"}
+    assert set(rep["by_num_qubits"]) == {3, 4}
     assert "device=new_gate, circuit=larger" in rep["by_domain"]
     assert "TOPLAM" in D.format_report(rep)
 
@@ -67,3 +67,12 @@ def test_shot_count_must_match(bundle, tmp_path):
     predictor, meta = load_bundle(bundle)
     with pytest.raises(ValueError, match="1024-shot"):
         D.evaluate_bundle(predictor, meta, load_dataset(tmp_path))
+
+
+def test_min_qubits_must_not_exceed_max_qubits(tmp_path):
+    from app.dataset import _parse_args
+
+    with pytest.raises(SystemExit):
+        _parse_args(["--out", str(tmp_path), "--min-qubits", "6", "--max-qubits", "5"])
+    config, _ = _parse_args(["--out", str(tmp_path), "--min-qubits", "3", "--max-qubits", "5"])
+    assert config.min_qubits == 3

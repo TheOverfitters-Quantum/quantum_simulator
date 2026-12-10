@@ -20,7 +20,7 @@ platform can warn instead of refusing.
 Example::
 
     python -m app.ml.domain --bundle ../../data/models/<id> \\
-        --data ../../data/datasets/dom_small ../../data/datasets/dom_falcon27 \\
+        --data ../../data/datasets/dom_small ../../data/datasets/dom_falcon \\
         --oracle --out ../../reports/domain/report.json
 """
 from __future__ import annotations
