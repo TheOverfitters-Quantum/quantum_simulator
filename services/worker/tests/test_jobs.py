@@ -305,3 +305,41 @@ def test_prediction_with_a_bad_bundle_fails_at_once(env, bundle):
     worker(env).run_once(timeout=1)
     row = jobs.status(job_id)
     assert (row["status"], row["error_code"], row["attempts"]) == ("failed", "MODEL_BUNDLE_INVALID", 1)
+
+
+def test_prediction_uses_the_active_adaptation(env, bundle):
+    """KD-17: the device's active adaptation is read at every prediction."""
+    import uuid
+
+    jobs, queue, store, sid, _ = env
+    mv_id = register_model(jobs, bundle)
+    w = worker(env)
+
+    def predict():
+        job_id = new_job(jobs, sid, kinds=("prediction",), model_version_id=mv_id)
+        queue.push(job_id)
+        assert w.run_once(timeout=1) == job_id
+        row = jobs.status(job_id)
+        assert row["status"] == "succeeded", row["error_message"]
+        pred = get_json(store, row["results"]["prediction"]["key"], row["results"]["prediction"]["sha256"])
+        return row["metrics"]["prediction"], pred["probs"]
+
+    plain, plain_probs = predict()
+    assert plain["adaptation"] is None and plain["domain"]["adapted"] is False
+
+    ad_id = str(uuid.uuid4())
+    with jobs.engine.begin() as conn:
+        conn.execute(insert(jobs.adaptations).values(
+            id=ad_id, model_version_id=mv_id, device_id="fake_manila", shift_theta=0.8, shift_phi=-1.5,
+            accepted=True, active=True, evidence={}, measurements_sha256="0" * 64, created_at=utcnow()))
+    adapted, adapted_probs = predict()
+    assert adapted["adaptation"] == {"id": ad_id, "shift": [0.8, -1.5]}
+    assert adapted["domain"]["adapted"] is True and adapted["domain"]["correction"] == "twin"
+    assert adapted_probs != plain_probs
+
+    with jobs.engine.begin() as conn:
+        conn.execute(update(jobs.adaptations).where(jobs.adaptations.c.id == ad_id).values(active=False))
+    again, again_probs = predict()
+    assert again["adaptation"] is None and again["domain"]["adapted"] is False
+    assert again_probs == plain_probs
+    assert len(w.models._cache) == 1  # no reload was needed

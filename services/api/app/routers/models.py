@@ -9,6 +9,9 @@
   - if the current published version was evaluated on the same dataset, the new one
     must not be worse on it.
 * ``GET /models/published/{name}`` is what prediction uses.
+* ``POST /models/{id}/adaptations`` records a few-shot device adaptation (KD-17)
+  fitted offline; an accepted one becomes the device's active adaptation for that
+  version (the previous one is deactivated) and the worker applies it.
 
 There is no authentication yet (Faz 4, SS-03); until then these endpoints must not be
 exposed outside the internal network.
@@ -23,7 +26,14 @@ from sqlalchemy.orm import Session
 from app import models
 from app.auth import current_user, require_role
 from app.db import get_db
-from app.schemas.models import ModelRegistration, ModelVersionOut, PublishRequest, PublishResult
+from app.schemas.models import (
+    AdaptationOut,
+    AdaptationRegistration,
+    ModelRegistration,
+    ModelVersionOut,
+    PublishRequest,
+    PublishResult,
+)
 
 router = APIRouter(prefix="/models", tags=["models"], dependencies=[Depends(current_user)])
 # Reading the registry needs a signed-in user; changing it needs model_manager (SS-03).
@@ -68,7 +78,8 @@ def register_model(body: ModelRegistration, db: Session = Depends(get_db)):
 
 
 @router.get("", response_model=list[ModelVersionOut])
-def list_models(name: str | None = None, status: str | None = None, db: Session = Depends(get_db)):
+def list_models(name: str | None = None, status: str | None = None, bundle_id: str | None = None,
+                db: Session = Depends(get_db)):
     if status is not None and status not in models.MODEL_STATUSES:
         raise _error(422, "BAD_STATUS", f"status must be one of {models.MODEL_STATUSES}")
     q = db.query(models.ModelVersion)
@@ -76,6 +87,8 @@ def list_models(name: str | None = None, status: str | None = None, db: Session 
         q = q.filter_by(name=name)
     if status is not None:
         q = q.filter_by(status=status)
+    if bundle_id is not None:
+        q = q.filter_by(bundle_id=bundle_id)
     return q.order_by(models.ModelVersion.name, models.ModelVersion.version.desc()).all()
 
 
@@ -146,6 +159,72 @@ def archive_model(model_id: str, db: Session = Depends(get_db)):
     if row.status == "archived":
         raise _error(409, "ALREADY_ARCHIVED", f"{row.name} v{row.version} is already archived")
     row.status, row.archived_at = "archived", datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+# --- device adaptations (KD-17) ------------------------------------------------
+
+
+def _adaptations(db: Session, model_id: str):
+    return db.query(models.DeviceAdaptation).filter_by(model_version_id=model_id)
+
+
+@router.post("/{model_id}/adaptations", status_code=201, response_model=AdaptationOut)
+def register_adaptation(model_id: str, body: AdaptationRegistration, db: Session = Depends(get_db),
+                        user: models.User = Depends(require_role("model_manager"))):
+    from quant_core.calibration import UnknownDeviceError, get_backend
+
+    row = _get(db, model_id)
+    if body.bundle_id != row.bundle_id:
+        raise _error(409, "BUNDLE_MISMATCH",
+                     f"The adaptation was fitted on {body.bundle_id}, not on {row.bundle_id}.")
+    try:
+        get_backend(body.device_id)
+    except UnknownDeviceError:
+        raise _error(422, "UNKNOWN_DEVICE", f"Unknown device: {body.device_id}")
+    now = datetime.now(timezone.utc)
+    if body.accepted:
+        for old in _adaptations(db, model_id).filter_by(device_id=body.device_id, active=True):
+            old.active, old.deactivated_at = False, now
+        db.flush()  # free the "one active per device" slot first
+    adaptation = models.DeviceAdaptation(
+        model_version_id=model_id, device_id=body.device_id, shift_theta=body.shift[0], shift_phi=body.shift[1],
+        accepted=body.accepted, active=body.accepted, evidence=body.evidence,
+        measurements_sha256=body.measurements_sha256, owner_id=user.id,
+    )
+    db.add(adaptation)
+    try:
+        db.commit()
+    except IntegrityError:  # another registration for the same device won the race
+        db.rollback()
+        raise _error(409, "CONFLICT", "Concurrent adaptation, retry.")
+    db.refresh(adaptation)
+    return adaptation
+
+
+@router.get("/{model_id}/adaptations", response_model=list[AdaptationOut])
+def list_adaptations(model_id: str, device_id: str | None = None, active: bool | None = None,
+                     db: Session = Depends(get_db)):
+    _get(db, model_id)
+    q = _adaptations(db, model_id)
+    if device_id is not None:
+        q = q.filter_by(device_id=device_id)
+    if active is not None:
+        q = q.filter_by(active=active)
+    return q.order_by(models.DeviceAdaptation.created_at.desc()).all()
+
+
+@router.post("/{model_id}/adaptations/{adaptation_id}/deactivate", response_model=AdaptationOut,
+             dependencies=_manager)
+def deactivate_adaptation(model_id: str, adaptation_id: str, db: Session = Depends(get_db)):
+    row = _adaptations(db, model_id).filter_by(id=adaptation_id).one_or_none()
+    if row is None:
+        raise _error(404, "ADAPTATION_NOT_FOUND", f"Adaptation not found: {adaptation_id}")
+    if not row.active:
+        raise _error(409, "NOT_ACTIVE", "The adaptation is not active.")
+    row.active, row.deactivated_at = False, datetime.now(timezone.utc)
     db.commit()
     db.refresh(row)
     return row

@@ -4,7 +4,7 @@ Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, 
 PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
 maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
 
-Son güncelleme: 2026-12-10 (KD-16: eğitim alanı dışında tahmin koruması)
+Son güncelleme: 2026-12-13 (KD-17: az örnekle cihaz uyarlaması)
 
 ---
 
@@ -938,7 +938,8 @@ Karşılaştırma için eğitim alanı içinde (leave-device-out CV): twin_gbm 0
    kapatıp yalnızca twin kullanmak ve büyük devrelerde cihaz düzeyindeki sınırı
    göstermek (KD-16'da yapıldı).
 2. **Az örnekle cihaz uyarlaması:** yeni bir cihazda birkaç referans run ile twin
-   yasasını yeniden ölçeklemek.
+   yasasını yeniden ölçeklemek (KD-17'de yöntem ve platform akışı yapıldı; büyük
+   cihazlarda ölçüm bekliyor).
 3. **Eğitim verisini genişletmek:** Heron (CZ), Eagle (ECR) ve 10 qubite kadar
    devreler.
 
@@ -1029,6 +1030,121 @@ Platform bunu kullanıcıya söylemiyordu.
 
 **Yeniden üretme:** KD-15'teki komutların son satırı. `--oracle` gerekmez; tabloda
 `guarded` sütunu ve `korumalı` kapsaması yer alır.
+
+## KD-17 — Az örnekle cihaz uyarlaması
+
+**Sorun (KD-15):** Model en çok yeni nesil cihazlarda zayıf: Heron (CZ) cihazlarında
+açığın yalnızca %43–53'ünü kapatıyor. Twin, cihazın bildirdiği kalibrasyondan hata
+açılarını eğitim cihazlarında öğrenilmiş bir yasayla hesaplıyor (KD-05). Yeni bir
+cihaz ailesinde yasanın *biçimi* geçerli kalsa bile *seviyesi* kayabiliyor. Gerçek
+kullanımda kullanıcı, bir cihazda birkaç devre çalıştırıp sonuçlarını getirebilir
+(ör. IBM'in ücretsiz dakikalarıyla).
+
+**Karar:**
+* **Yöntem** (`app/ml/adapt.py`): Cihazda ölçülmüş birkaç devreyle twin yasasının iki
+  sabit terimi (log tipik aşırı dönme θ ve log tipik ZZ açısı φ) o cihaza özel bir
+  kaymayla ayarlanır. Yasanın eğimleri, GBM artığı ve belirsizlik modeli yayınlandığı
+  gibi kalır. Kayma, kalibrasyon devrelerindeki ortalama TVD'yi en aza indirerek
+  bulunur (Powell, 40 değerlendirme, `ridge · |kayma|²` cezasıyla). İki parametre
+  kalibrasyon devrelerini ezberleyemez.
+* **Doğrulama:** Kalibrasyon devreleri 4 kata bölünür (devre 4'ten azsa her devre
+  bir kat). Her kat, diğerleriyle bulunmuş kaymayla puanlanır. Kayma ancak ayrılan
+  devrelerde uyarlamasız twin'den iyiyse kabul edilir. Reddedilirse cihaz yayınlanmış
+  modelle kalır.
+* **Varsayılanlar:** 4 kat, ridge 0.005. Kalibrasyon devreleri en fazla eğitimdeki
+  devre boyutunda ve iki-qubit kapı içermeli, çünkü kayma yalnızca iki-qubit kapılar
+  üzerinden etki ediyor. En az 8 devre önerilir.
+* **Sunulan dağılım** (`guard.policy(tags, adapted)`): Uyarlanmış cihazda, eğitim
+  alanı içinde de yalnızca uyarlanmış twin sunulur. GBM artığı *uyarlamasız* twin'in
+  eğitim cihazlarındaki hatasını öğrendi; uyarlanmış twin'in üstünde hafifçe zarar
+  veriyor (aşağıdaki tabloda "+GBM"). Üst sınır kuralı KD-16'daki gibidir.
+* **Platform akışı** (eğitim ve kayıtla aynı biçimde, çevrimdışı):
+  1. `python -m app.ml.registry adapt --bundle B --device D --measurements olcumler.json`
+     uyarlamayı hesaplar ve kayıt gövdesini yazar.
+  2. `register-adaptation` bunu `POST /models/{id}/adaptations`'a gönderir
+     (`model_manager`).
+  3. API kaydı `device_adaptations` tablosunda tutar. Kanıt da birlikte saklanır:
+     kalibrasyon devreleri, doğrulama TVD'leri, ölçümlerin sha256'sı. Kabul edilen
+     uyarlama o (model sürümü, cihaz) için etkin olur ve öncekini devre dışı bırakır.
+     Veritabanı, bir cihaz için en fazla bir etkin uyarlamaya izin verir; reddedilen
+     uyarlamalar yalnızca kayıt olarak durur.
+  4. `GET /models/{id}/adaptations` uyarlamaları listeler;
+     `POST …/adaptations/{aid}/deactivate` bir uyarlamayı devre dışı bırakır.
+  5. Worker etkin uyarlamayı her tahminde okur; kayıt ya da devre dışı bırakma, paketi
+     yeniden yüklemeden hemen etkili olur.
+  6. İş metriklerine `metrics.prediction.adaptation` (`{id, shift}` ya da `null`) ve
+     `domain.adapted` eklendi. Rapor özeti uyarlamanın kullanıldığını söylüyor.
+* Uyarlama model sürümüne bağlıdır: yeni bir sürüm yeniden uyarlanmalı. Ölçümler
+  saklandığı için aynı ölçümler yeniden kullanılabilir.
+
+**Geliştirme seti sonuçları** (dom_small: fake_casablanca, fake_oslo, fake_yorktown).
+Her k için cihaz başına 2 rastgele kalibrasyon seçimi yapıldı; test seti cihazın
+diğer bütün run'ları. Değerler korumalı tahmin (KD-16) → uyarlanmış twin TVD'si:
+
+| Yöntem | k=4 | k=8 | k=16 |
+|---|---|---|---|
+| 4 kat, her devre | 0.0468 → 0.0523 | 0.0468 → 0.0443 | 0.0474 → 0.0440 |
+| 2 kat, iki-qubit kapılı | 0.0451 → 0.0466 | 0.0460 → 0.0453 | 0.0457 → 0.0420 |
+| 4 kat, iki-qubit kapılı | 0.0451 → 0.0466 | 0.0460 → 0.0447 | 0.0457 → 0.0429 |
+| 4 kat, iki-qubit, ridge 0.02 | 0.0451 → 0.0466 | 0.0460 → 0.0446 | 0.0457 → 0.0428 |
+| **4 kat, iki-qubit, ridge 0.005** | 0.0451 → 0.0469 | 0.0460 → **0.0443** | 0.0457 → **0.0420** |
+| seçilen yöntem +GBM | 0.0476 | 0.0454 | 0.0441 |
+
+Seçilen yöntem için ek bulgular:
+* **Açık:** k=8'de %77'den %78'e, k=16'da %76'dan %80'e.
+* **Kabul oranı:** %33, %50, %83 (k=4, 8, 16).
+* **Kapsama:** Uyarlanmış tahminin %90 sınır kapsaması %98–99.
+
+* **İki-qubit kapı şartı en büyük farkı yaratıyor.** Kapısız devreler kaymayı
+  belirlemiyor, ama doğrulamayı yanıltıyor.
+* **4 devre yetmiyor:** Kabul edilen bir kayma bile testte hatayı artırabildi
+  (casablanca). k≥8'de kabul edilen her kayma ya iyileştirdi ya nötr kaldı.
+* **Uyarı:** Geliştirme seti küçük; k başına 6 uyarlama var. Satırlar arasındaki
+  üçüncü ondalık farkları gürültü düzeyinde. Yöntem bu sette seçildiği için buradaki
+  sayılar iyimserdir. Asıl ölçüm, dokunulmamış büyük cihazlarda yapılacak.
+
+**Ön deneme** (doğrulama kontrolü olmadan, yalnızca seviye kayması, k=8; yöntem
+seçilmeden önce): Heron'da TVD düştü:
+
+| Cihaz | Uyarlamasız twin | Uyarlanmış twin |
+|---|---|---|
+| fake_fez | 0.054 | 0.041 |
+| fake_kingston | 0.059 | 0.052 |
+| fake_marrakesh | 0.048 | 0.041 |
+| fake_torino | 0.066 | 0.060 |
+
+Bulunan φ kayması büyük ölçüde negatifti; ZZ terimi pratikte kapandı. Nedeni şu: Heron
+fake backend'leri qubit frekansı bildirmiyor, bu yüzden referansta ZZ crosstalk yok.
+Twin ise varsayılan bir frekans farkıyla ZZ öngörüyor. Uyarlama bunu birkaç ölçümden
+buldu. Falcon ve Eagle'da kontrolsüz kayma karışık sonuç verdi; doğrulama kontrolü bu
+yüzden eklendi. Bu sayılar ön denemedir, sonuç değildir.
+
+**Henüz yapılmadı:** Seçilen yöntemin Falcon, Eagle ve Heron'daki 12 cihazda ölçümü.
+Bu ölçüm bellek yoğun olduğu için Colab'da koşturulacak. Sonuçlar gelince bu bölüm
+güncellenecek.
+
+**Bilinen sınırlar:**
+* Gizli hata çarpanları kuplör başına değişiyor (KD-04). Cihaz düzeyindeki bir kayma
+  yalnızca ortalamayı düzeltir. Kalibrasyon devreleri başka kuplörleri kullandığında
+  kazanç sınırlı kalır.
+* Kayma küçük devrelerle bulunuyor ve büyük devrelere aktarılıyor; büyük devrelerdeki
+  etkisi ayrıca ölçülmeli.
+* Belirsizlik modeli yeniden kalibre edilmiyor. Geliştirme setinde sınır tutuyor
+  (%98–99), ama hata düştüğünde sınır gereğinden geniş kalıyor.
+
+**Yeniden üretme** (`services/worker` içinde; ağır, büyük cihazlar için Colab önerilir):
+
+```bash
+python -m app.ml.adapt --bundle ../../data/models/<id> --data ../../data/datasets/dom_small \
+    --k 4 8 16 --reps 2 --out ../../reports/adapt/dom_small.json
+python -m app.ml.adapt --bundle ../../data/models/<id> --data ../../data/datasets/dom_heron \
+    --devices fake_fez --k 4 8 16 --reps 2 --oracle-from ../../reports/domain/report.json \
+    --out ../../reports/adapt/fake_fez.json
+python -m app.ml.adapt --merge ../../reports/adapt/*.json --out ../../reports/adapt/report.json
+```
+
+Tablodaki diğer satırlar `--any-circuit`, `--folds 2` ve `--ridge` seçenekleriyle
+üretilir.
 
 ## Gereksinimlere etkisi
 

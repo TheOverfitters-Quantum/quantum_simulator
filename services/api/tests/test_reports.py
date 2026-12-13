@@ -116,3 +116,15 @@ def test_out_of_domain_prediction_is_explained(client, finished_job, session_fac
     assert "eğitim alanının dışında: cihazın 2-qubit kapısı eğitimdeki cihazlarda yok; devre" in text
     assert "eğitim verisinde yok" not in text
     assert client.get(f"/simulations/{finished_job}/report.pdf").status_code == 200
+
+
+def test_adapted_prediction_is_explained(client, finished_job, session_factory):
+    """KD-17: the summary says the device's adaptation was used."""
+    with session_factory() as db:
+        job = db.get(models.SimulationJob, finished_job)
+        metrics = dict(job.metrics)
+        metrics["prediction"] = {**metrics["prediction"], "adaptation": {"id": "x", "shift": [-0.2, -2.0]}}
+        job.metrics = metrics
+        db.commit()
+    text = " ".join(client.get(f"/simulations/{finished_job}/report").json()["summary"])
+    assert "cihazda ölçülmüş devrelerle yapılmış bir uyarlama kullanıldı (KD-17)" in text

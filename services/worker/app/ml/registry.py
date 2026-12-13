@@ -22,6 +22,14 @@ Commands::
     python -m app.ml.registry predict --bundle ../../data/models/<id> --qasm bell.qasm --device fake_manila
     python -m app.ml.registry register --bundle ../../data/models/<id> --api http://localhost:8000 \
         --email yonetici@example.org   # model_manager; şifre API_PASSWORD ya da sorulur
+    python -m app.ml.registry adapt --bundle ../../data/models/<id> --device fake_fez \
+        --measurements olcumler.json --out uyarlama.json        # KD-17, çevrimdışı
+    python -m app.ml.registry register-adaptation --adaptation uyarlama.json --api http://localhost:8000 \
+        --email yonetici@example.org
+
+``olcumler.json``: ``{"measurements": [{"qasm": "...", "counts": {"00": 2010, ...}}, ...]}``
+(``qasm`` yerine dosyaya göre yol olarak ``qasm_file`` da verilebilir). Kalibrasyon
+devreleri iki-qubit kapı içermeli; en az 8 devre önerilir (KD-17).
 """
 from __future__ import annotations
 
@@ -97,7 +105,7 @@ class Predictor:
     def strip(self) -> "Predictor":
         """Drop training data and caches before saving (the bundle holds no dataset)."""
         t = self.twin
-        t.circuits_qasm, t.calibrations, t.history = {}, {}, []
+        t.circuits_qasm, t.calibrations, t.history, t.device_shifts = {}, {}, [], {}
         t._tcache, t._nm, t._dev = {}, {}, {}
         return self
 
@@ -132,6 +140,32 @@ class Predictor:
             ideal=S.ideal_distribution(qc), baseline=baseline, reference=None,
         )
 
+    def adapt(self, device_id: str, measurements: list[tuple[str, dict]], seed: int = 0, max_evals: int | None = None):
+        """Few-shot adaptation to one device (KD-17) from circuits measured on it.
+
+        ``measurements``: ``(qasm, counts)`` pairs; counts as the device returned them,
+        with the same number of bits as the circuit's classical register. The shift is
+        checked on held-out calibration circuits and kept only if it helps there; the
+        returned ``DeviceAdaptation`` says which. Later predictions on the device use it.
+        """
+        from app.ml import adapt as A
+        from quant_core.distributions import Distribution
+
+        views, added = [], []
+        try:
+            for qasm, counts in measurements:
+                run = self.make_run(qasm, device_id)
+                added.append(run.circuit_id)
+                ref = Distribution.from_counts(counts, run.baseline.num_bits)
+                run = dataclasses.replace(run, reference=ref)
+                views.append(build_view(run, device_table(self.twin.calibrations[device_id])))
+            return A.adapt_device(self.twin, views, seed=seed, max_evals=max_evals or A.MAX_EVALS)
+        finally:
+            for cid in added:
+                self.twin.circuits_qasm.pop(cid, None)
+            for key in [k for k in self.twin._tcache if k[0] in added]:
+                del self.twin._tcache[key]
+
     def predict(self, qasm: str, device_id: str, domain: dict | None = None) -> dict:
         """Corrected distribution and its uncertainty for one circuit on one device.
 
@@ -159,7 +193,8 @@ class Predictor:
         info = None
         if domain is not None:
             tags = guard.classify(device_id, run.circuit_features["num_qubits"], domain)
-            info = {**tags, **guard.policy(tags)}
+            adapted = device_id in self.twin.device_shifts
+            info = {**tags, **guard.policy(tags, adapted), "adapted": adapted}
             if info["correction"] == "twin":
                 served = twin_pred
             if info["bound"] == "device":
@@ -314,6 +349,9 @@ def _load(meta: dict, blob: bytes, expected_sha256: str | None) -> tuple[Predict
     predictor = _BundleUnpickler(io.BytesIO(blob)).load()  # noqa: S301 — hash-verified, made by this system
     if not isinstance(predictor, Predictor):
         raise BundleError("model.pkl does not contain a Predictor.")
+    # Bundles pickled before KD-17 have no per-device shifts (unpickling skips __init__).
+    if not hasattr(predictor.twin, "device_shifts"):
+        predictor.twin.device_shifts = {}
     return predictor, meta
 
 
@@ -381,6 +419,88 @@ def _cmd_predict(a) -> None:
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+def read_measurements(path: Path) -> list[tuple[str, dict]]:
+    """``(qasm, counts)`` pairs from a measurements file (see the module docstring)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    items = data["measurements"] if isinstance(data, dict) else data
+    out = []
+    for i, m in enumerate(items):
+        if "qasm" in m:
+            qasm = m["qasm"]
+        elif "qasm_file" in m:
+            qasm = (Path(path).parent / m["qasm_file"]).read_text(encoding="utf-8")
+        else:
+            raise BundleError(f"Measurement {i}: needs 'qasm' or 'qasm_file'.")
+        counts = m.get("counts")
+        if not isinstance(counts, dict) or not counts:
+            raise BundleError(f"Measurement {i}: 'counts' must be a non-empty object.")
+        out.append((qasm, {str(k): int(v) for k, v in counts.items()}))
+    return out
+
+
+def measurements_sha256(measurements: list[tuple[str, dict]]) -> str:
+    canon = json.dumps([[q, dict(sorted(c.items()))] for q, c in measurements], sort_keys=True,
+                       separators=(",", ":"), ensure_ascii=False)
+    return _sha256_bytes(canon.encode("utf-8"))
+
+
+def adaptation_payload(predictor: "Predictor", meta: dict, device_id: str, measurements: list[tuple[str, dict]],
+                       seed: int = 0, max_evals: int | None = None) -> dict:
+    """Fit a device adaptation (KD-17) and build the body of ``POST /models/{id}/adaptations``."""
+    from app.ml import adapt as A
+
+    ad = predictor.adapt(device_id, measurements, seed=seed, max_evals=max_evals)
+    evidence = {k: v for k, v in ad.to_dict().items() if k not in ("device_id", "shift", "accepted")}
+    evidence.update({"folds": A.FOLDS, "ridge": A.RIDGE, "max_evals": max_evals or A.MAX_EVALS, "seed": seed,
+                     "code": {"git_commit": _git_commit()}, "versions": library_versions()})
+    return {
+        "bundle_id": meta["bundle_id"],
+        "device_id": device_id,
+        "shift": ad.shift,
+        "accepted": ad.accepted,
+        "evidence": evidence,
+        "measurements_sha256": measurements_sha256(measurements),
+    }
+
+
+def _cmd_adapt(a) -> None:
+    predictor, meta = load_bundle(a.bundle)
+    measurements = read_measurements(a.measurements)
+    payload = adaptation_payload(predictor, meta, a.device, measurements, a.seed, a.max_evals)
+    chk = payload["evidence"]["check_tvd"]
+    verdict = "kabul edildi" if payload["accepted"] else "reddedildi (cihaz yayınlanmış modelle kalır)"
+    print(f"{a.device}: {len(measurements)} ölçüm, kayma θ {payload['shift'][0]:+.3f} φ {payload['shift'][1]:+.3f}; "
+          f"ayrılan devrelerde TVD {chk['before']:.4f} → {chk['after']:.4f}: {verdict}", file=sys.stderr)
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    if a.out:
+        Path(a.out).write_text(text + "\n", encoding="utf-8")
+    else:
+        print(text)
+
+
+def _get_json(url: str, token: str | None = None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — URL given by the operator
+        return json.loads(resp.read())
+
+
+def _cmd_register_adaptation(a) -> None:
+    from urllib.parse import quote
+
+    payload = json.loads(Path(a.adaptation).read_text(encoding="utf-8"))
+    token = api_token(a.api, a.email)
+    base = a.api.rstrip("/")
+    try:
+        found = _get_json(f"{base}/models?bundle_id={quote(payload['bundle_id'])}", token)
+        if not found:
+            sys.exit(f"Paket registry'de yok: {payload['bundle_id']} (önce register)")
+        url = f"{base}/models/{found[0]['id']}/adaptations"
+        print(_post_json(url, payload, token).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        sys.exit(f"Kayıt reddedildi (HTTP {exc.code}): {exc.read().decode('utf-8', 'replace')}")
+
+
 def _post_json(url: str, payload: dict, token: str | None = None) -> bytes:
     headers = {"Content-Type": "application/json"}
     if token:
@@ -444,6 +564,19 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--upload", action="store_true",
                    help="önce nesne deposuna yükle (OBJECT_STORE_*); worker başka makinedeyse gerekli")
     r.set_defaults(func=_cmd_register)
+    ad = sub.add_parser("adapt", help="cihazda ölçülmüş devrelerle az örnekli uyarlama (KD-17)")
+    ad.add_argument("--bundle", required=True, type=Path)
+    ad.add_argument("--device", required=True)
+    ad.add_argument("--measurements", required=True, type=Path, help="ölçüm dosyası (JSON)")
+    ad.add_argument("--out", type=Path, help="uyarlama JSON'u (verilmezse ekrana)")
+    ad.add_argument("--seed", type=int, default=0)
+    ad.add_argument("--max-evals", type=int, default=None)
+    ad.set_defaults(func=_cmd_adapt)
+    ra = sub.add_parser("register-adaptation", help="uyarlamayı API'ye kaydet (kabul edildiyse etkin olur)")
+    ra.add_argument("--adaptation", required=True, type=Path)
+    ra.add_argument("--api", required=True)
+    ra.add_argument("--email", help="model_manager hesabı (API_TOKEN verilmişse gerekmez)")
+    ra.set_defaults(func=_cmd_register_adaptation)
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
     a.func(a)
 

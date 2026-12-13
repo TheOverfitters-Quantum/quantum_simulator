@@ -341,3 +341,44 @@ class Comparison(Base):
 
     circuit = relationship("Circuit")
     jobs = relationship("SimulationJob", order_by="SimulationJob.created_at")
+
+
+class DeviceAdaptation(Base):
+    """Cihaz uyarlaması (KD-17): a model version's few-shot shift for one device.
+
+    Fitted offline from circuits measured on the device (``python -m app.ml.registry
+    adapt``) and registered here by a model manager, like a bundle. ``shift_theta`` and
+    ``shift_phi`` move the twin's two intercepts on that device; ``evidence`` keeps the
+    calibration circuits and the held-out check that decided ``accepted``.
+
+    Only an accepted adaptation can be active, and at most one per (model version,
+    device) is (partial unique index); registering a new accepted one deactivates the
+    previous one. The worker reads the active one at every prediction.
+    """
+
+    __tablename__ = "device_adaptations"
+    __table_args__ = (
+        Index(
+            "uq_device_adaptations_one_active",
+            "model_version_id",
+            "device_id",
+            unique=True,
+            postgresql_where=text("active"),
+            sqlite_where=text("active = 1"),
+        ),
+        CheckConstraint("accepted OR NOT active", name="ck_device_adaptations_active_accepted"),
+    )
+
+    id = _id_column()
+    model_version_id = Column(Uuid(as_uuid=False), ForeignKey("model_versions.id", name="fk_device_adaptations_model_version_id"),
+                              nullable=False, index=True)
+    device_id = Column(String, nullable=False)
+    shift_theta = Column(Float, nullable=False)
+    shift_phi = Column(Float, nullable=False)
+    accepted = Column(Boolean, nullable=False)
+    active = Column(Boolean, nullable=False, default=False)
+    evidence = Column(JSONType, nullable=False)
+    measurements_sha256 = Column(String(64), nullable=False)
+    owner_id = _owner_column("device_adaptations")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    deactivated_at = Column(DateTime(timezone=True), nullable=True)

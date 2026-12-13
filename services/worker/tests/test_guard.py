@@ -37,6 +37,14 @@ def test_policy(device, circuit, served, bound):
     assert p["in_domain"] == (served == "twin_gbm")
 
 
+@pytest.mark.parametrize("device, circuit", [("seen", "in_range"), ("unseen", "in_range"),
+                                             ("new_gate", "in_range"), ("unseen", "larger")])
+def test_adapted_device_serves_the_twin(device, circuit):
+    p = G.policy({"device": device, "circuit": circuit}, adapted=True)
+    assert p["correction"] == "twin"
+    assert p["bound"] == G.policy({"device": device, "circuit": circuit})["bound"]
+
+
 @pytest.fixture(scope="module")
 def guarded(bundle):
     predictor, meta = R.load_bundle(bundle)  # trained on fake_lima/manila/quito, circuits <= 3 qubits
@@ -49,7 +57,7 @@ def test_inside_the_domain_nothing_changes(guarded):
     out = predictor.predict(BELL, "fake_belem", domain=domain)
     assert plain["domain"] is None
     assert out["domain"] == {"device": "unseen", "circuit": "in_range", "in_domain": True,
-                             "correction": "twin_gbm", "bound": "run"}
+                             "correction": "twin_gbm", "bound": "run", "adapted": False}
     assert out["distribution"] == plain["distribution"] and out["upper_bound_tvd"] == plain["upper_bound_tvd"]
 
 

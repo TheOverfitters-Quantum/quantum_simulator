@@ -110,3 +110,74 @@ def test_database_allows_one_published_version_per_name(session_factory):
             ))
         with pytest.raises(IntegrityError):
             db.commit()
+
+
+# --- device adaptations (KD-17) --------------------------------------------------
+
+
+def adaptation(mv, device="fake_fez", accepted=True, shift=(-0.2, -2.0)):
+    return {"bundle_id": mv["bundle_id"], "device_id": device, "shift": list(shift), "accepted": accepted,
+            "evidence": {"check_tvd": {"before": 0.05, "after": 0.04}, "runs": 16},
+            "measurements_sha256": "c" * 64}
+
+
+def test_adaptation_lifecycle(client):
+    mv = register(client)
+    url = f"/models/{mv['id']}/adaptations"
+    first = client.post(url, json=adaptation(mv))
+    assert first.status_code == 201, first.text
+    a1 = first.json()
+    assert a1["active"] and a1["accepted"] and (a1["shift_theta"], a1["shift_phi"]) == (-0.2, -2.0)
+
+    # a rejected one is kept as a record but does not replace the active one
+    rejected = client.post(url, json=adaptation(mv, accepted=False, shift=(0.5, 0.5))).json()
+    assert not rejected["active"]
+    assert [a["id"] for a in client.get(url, params={"active": True}).json()] == [a1["id"]]
+
+    # a new accepted one takes over; the previous one is deactivated
+    a2 = client.post(url, json=adaptation(mv, shift=(-0.1, -1.0))).json()
+    rows = {a["id"]: a for a in client.get(url, params={"device_id": "fake_fez"}).json()}
+    assert rows[a2["id"]]["active"] and not rows[a1["id"]]["active"] and rows[a1["id"]]["deactivated_at"]
+    assert len(rows) == 3
+
+    # other devices are independent
+    other = client.post(url, json=adaptation(mv, device="fake_torino")).json()
+    assert other["active"] and client.get(url, params={"active": True}).json().__len__() == 2
+
+    r = client.post(f"{url}/{a2['id']}/deactivate")
+    assert r.status_code == 200 and not r.json()["active"]
+    assert client.post(f"{url}/{a2['id']}/deactivate").json()["detail"]["code"] == "NOT_ACTIVE"
+    assert client.post(f"{url}/{a1['id']}x/deactivate").status_code == 404
+
+
+def test_adaptation_is_checked(client, login):
+    mv = register(client)
+    url = f"/models/{mv['id']}/adaptations"
+    wrong = adaptation(mv)
+    wrong["bundle_id"] = "another-bundle"
+    assert client.post(url, json=wrong).json()["detail"]["code"] == "BUNDLE_MISMATCH"
+    assert client.post(url, json=adaptation(mv, device="fake_nowhere")).json()["detail"]["code"] == "UNKNOWN_DEVICE"
+    bad = adaptation(mv)
+    bad["shift"] = [0.1]
+    assert client.post(url, json=bad).status_code == 422
+    assert client.post("/models/00000000-0000-0000-0000-000000000000/adaptations",
+                       json=adaptation(mv)).status_code == 404
+    user = login("user")
+    assert user.post(url, json=adaptation(mv)).status_code == 403
+    assert user.get(url).status_code == 200  # reading needs only a signed-in user
+    assert [m["id"] for m in client.get("/models", params={"bundle_id": mv["bundle_id"]}).json()] == [mv["id"]]
+
+
+def test_database_allows_one_active_adaptation_per_device(client, session_factory):
+    mv = register(client)
+    with session_factory() as db:
+        for _ in range(2):
+            db.add(models.DeviceAdaptation(model_version_id=mv["id"], device_id="fake_fez", shift_theta=0, shift_phi=0,
+                                           accepted=True, active=True, evidence={}, measurements_sha256="0" * 64))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+        db.add(models.DeviceAdaptation(model_version_id=mv["id"], device_id="fake_fez", shift_theta=0, shift_phi=0,
+                                       accepted=False, active=True, evidence={}, measurements_sha256="0" * 64))
+        with pytest.raises(IntegrityError):  # only an accepted adaptation can be active
+            db.commit()

@@ -51,7 +51,8 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Yayımlanan modelin eğitim alanı dışında ölçülmesi: 27/127/156 qubitlik cihazlar, ECR/CZ kapıları, 10 qubite kadar devreler (`python -m app.ml.domain`, KD-15)
 - [x] Platform koruması: alan dışı girdiyi etiketle, alan dışında GBM artığını kapat, büyük devrede cihaz düzeyi sınırı göster (KD-16)
 - [ ] Hata seviyesi modelinin büyük devrelerde de beklenen hatayı izlemesi (karşılaştırmadaki ayırt edilebilirlik eşiği buna bağlı)
-- [ ] Az örnekle yeni cihaza uyarlama (birkaç referans run ile twin yasasını ölçekleme)
+- [x] Az örnekle yeni cihaza uyarlama: yöntem, doğrulama kontrolü, registry komutu, API kaydı ve worker'da kullanım (KD-17)
+- [ ] Uyarlamanın Falcon/Eagle/Heron'da ölçümü (Colab'da; KD-17'yi sonuçla güncelle)
 - [ ] Eğitim verisini genişletme: Heron (CZ), Eagle (ECR), 10 qubite kadar devreler
 - [ ] Twin'i yanlış hata ailesine karşı genişletme
 
