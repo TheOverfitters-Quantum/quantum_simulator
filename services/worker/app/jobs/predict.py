@@ -8,6 +8,11 @@ unpickling (KD-08) and cached by version.
 Each bundle's training domain is read from its metadata when it is loaded, and every
 prediction is guarded against it (KD-16, ``app.ml.guard``): the metrics record where
 the run falls (``domain``) and what was served.
+
+A device may have an active few-shot adaptation for the version (KD-17), registered
+through the API. It is read at every prediction, so registering or deactivating one
+takes effect at once without reloading the bundle; the metrics record which one
+(``adaptation``).
 """
 from __future__ import annotations
 
@@ -74,8 +79,15 @@ class ModelProvider:
 
     def predict(self, model_version_id: str, qasm: str, device_id: str) -> Prediction:
         predictor, info, domain = self.get(model_version_id)
+        adaptation = self.jobs.active_adaptation(model_version_id, device_id)
+        if adaptation is None:
+            predictor.twin.device_shifts.pop(device_id, None)
+        else:
+            predictor.twin.device_shifts[device_id] = (adaptation["shift_theta"], adaptation["shift_phi"])
         out = predictor.predict(qasm, device_id, domain=domain)
         metrics = {k: out[k] for k in ("expected_error_tvd", "upper_bound_tvd", "upper_bound_tvd_device",
                                        "coverage_target", "reliability", "domain")}
         metrics["model_shots"] = predictor.shots
+        metrics["adaptation"] = None if adaptation is None else {
+            "id": str(adaptation["id"]), "shift": [adaptation["shift_theta"], adaptation["shift_phi"]]}
         return Prediction(Distribution.from_dict(out["distribution"]), metrics, info)

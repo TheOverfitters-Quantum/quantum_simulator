@@ -50,6 +50,7 @@ class JobStore:
         self.sessions = reflect("analysis_sessions", "id", "circuit_id", "calibration_snapshot_id", "transpilation_id")
         self.circuits = reflect("circuits", "id")
         self.transpilations = reflect("circuit_transpilations", "id", "circuit_id", "calibration_snapshot_id")
+        self.adaptations = reflect("device_adaptations", "id", "model_version_id", "owner_id")
 
     # --- claiming and leases ----------------------------------------------
 
@@ -159,6 +160,15 @@ class JobStore:
                 if res.rowcount:
                     push.append(str(job_id))
         return push, failed
+
+    def active_adaptation(self, model_version_id: str, device_id: str) -> Optional[dict]:
+        """The device's active few-shot adaptation for this model version (KD-17), if any."""
+        a = self.adaptations
+        with self.engine.connect() as conn:
+            r = conn.execute(select(a.c.id, a.c.shift_theta, a.c.shift_phi).where(
+                a.c.model_version_id == model_version_id, a.c.device_id == device_id, a.c.active.is_(True),
+            )).mappings().first()
+        return dict(r) if r else None
 
     def status(self, job_id: str) -> Optional[dict]:
         with self.engine.connect() as conn:

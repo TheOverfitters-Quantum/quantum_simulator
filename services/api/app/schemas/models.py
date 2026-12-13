@@ -50,3 +50,30 @@ class PublishResult(BaseModel):
     published: ModelVersionOut
     archived: Optional[ModelVersionOut] = None
     gate: dict[str, Any]
+
+
+class AdaptationRegistration(BaseModel):
+    """Body of ``POST /models/{id}/adaptations``; produced by ``python -m app.ml.registry adapt``."""
+
+    bundle_id: str = Field(..., min_length=1, max_length=200, description="Must be the model version's bundle.")
+    device_id: str = Field(..., min_length=1, max_length=100)
+    shift: list[float] = Field(..., min_length=2, max_length=2, description="[θ, φ] log-intercept shift.")
+    accepted: bool = Field(..., description="Whether the held-out check confirmed the shift.")
+    evidence: dict[str, Any] = Field(default_factory=dict, description="Calibration circuits, check and fit TVDs.")
+    measurements_sha256: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+
+
+class AdaptationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    model_version_id: str
+    device_id: str
+    shift_theta: float
+    shift_phi: float
+    accepted: bool
+    active: bool
+    evidence: dict[str, Any]
+    measurements_sha256: str
+    created_at: datetime
+    deactivated_at: Optional[datetime]

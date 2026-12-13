@@ -23,6 +23,10 @@ bound, so each law gets a learnable soft cap, ``θ = cap · tanh(raw / cap)`` wi
 ``cap = exp(s)`` (likewise for φ). This is a generic saturation, not the reference's
 hard ``min``; with a large cap it reduces to the plain law.
 
+Few-shot device adaptation (KD-17, ``app.ml.adapt``): a device can get its own shift
+of the two intercepts (``device_shifts``), fitted on a few runs measured on it. The
+law's slopes stay those learned on the training devices.
+
 Bu ailenin, sentetik referansı üreten süreçle aynı biçimde olduğu bilinmektedir
 (iyi tanımlanmış model). Öğrenilen ağırlıkların gizli yasayı (θ ∝ √hata, φ ∝ 1/|Δf|)
 bulup bulmadığı raporlanır; yanlış tanımlanmış aileye dayanıklılık ayrıca test edilir.
@@ -123,6 +127,8 @@ class LearnedTwin:
     cap_evals: int = 60            # saturation: stage 2, caps only
     polish_evals: int = 100        # saturation: stage 3, all parameters
     history: list = field(default_factory=list)
+    # device_id -> (θ, φ) intercept shifts fitted on a few measured runs (KD-17).
+    device_shifts: dict = field(default_factory=dict)
 
     # --- yardımcılar --------------------------------------------------------
 
@@ -167,6 +173,17 @@ class LearnedTwin:
             return w, v, params[nw + nv], params[nw + nv + 1]
         return w, v, None, None
 
+    def device_params(self, device_id: str, params: np.ndarray) -> np.ndarray:
+        """``params`` with the device's few-shot shift (KD-17) added to the two
+        intercepts: the log of the typical θ and of the typical φ on that device."""
+        shift = getattr(self, "device_shifts", {}).get(device_id)  # older pickles lack it
+        if shift is None:
+            return params
+        p = np.array(params, dtype=float)
+        p[0] += shift[0]
+        p[len(self._feature_names()[0])] += shift[1]
+        return p
+
     @staticmethod
     def _law(raw: np.ndarray, hard_max: float, log_cap) -> np.ndarray:
         if log_cap is None:
@@ -192,9 +209,9 @@ class LearnedTwin:
         """groups: device_id → devre listesi. Döner: (devre, cihaz) → kesin dağılım."""
         from quant_core import simulation as S
 
-        w, v, cap_t, cap_p = self._unpack(params)
         out = {}
         for device_id, circuit_ids in groups.items():
+            w, v, cap_t, cap_p = self._unpack(self.device_params(device_id, params))
             real = self._realization(self._dev[device_id], w, v, cap_t, cap_p)
             circuits = [S.inject_systematic(self._transpiled(c, device_id), real) for c in circuit_ids]
             dists = S.exact_noisy_distributions(

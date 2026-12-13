@@ -17,6 +17,10 @@ KD-15 measured what breaks outside the domain, and the guard follows it:
   with circuit size); the wider device-level bound holds. For larger circuits the
   device-level bound is served as the upper bound.
 
+A device adapted with a few measured runs (KD-17) is served the adapted twin alone,
+inside the domain too: the GBM residual learned what the *unadapted* twin missed on
+the training devices, and on top of the adapted twin it slightly hurts.
+
 The rule has no fitted parameters: it only switches between outputs the bundle
 already computes.
 """
@@ -70,16 +74,17 @@ def classify(device_id: str, num_qubits: int, domain: dict, profile: dict | None
     return {"device": device, "circuit": circuit}
 
 
-def policy(tags: dict) -> dict:
+def policy(tags: dict, adapted: bool = False) -> dict:
     """What to serve for a run with these domain tags.
 
-    ``correction``: ``twin_gbm`` inside the domain, ``twin`` outside it.
+    ``correction``: ``twin_gbm`` inside the domain, ``twin`` outside it or on a
+    device adapted with measured runs (KD-17).
     ``bound``: ``run`` (the run-level conformal bound) for circuits in range,
     ``device`` (the device-level bound) for larger circuits.
     """
     inside = tags["device"] in ("seen", "unseen") and tags["circuit"] == "in_range"
     return {
         "in_domain": inside,
-        "correction": "twin_gbm" if inside else "twin",
+        "correction": "twin_gbm" if inside and not adapted else "twin",
         "bound": "run" if tags["circuit"] == "in_range" else "device",
     }

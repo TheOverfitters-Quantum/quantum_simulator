@@ -141,6 +141,12 @@ def _summary(device_id: str, metrics: dict, model: Optional[dict]) -> list[str]:
         pb = metrics.get("prediction_vs_baseline")
         if pb:
             lines.append(f"Modelin düzeltmesi baseline dağılımını TVD = {pb['tvd']:.3f} kadar değiştiriyor.")
+    adaptation = (p or {}).get("adaptation")
+    if adaptation:
+        lines.append(
+            "Bu cihaz için, cihazda ölçülmüş devrelerle yapılmış bir uyarlama kullanıldı (KD-17): öğrenilmiş "
+            "gürültü modelinin hata seviyesi bu cihaza göre ayarlandı ve tahmin uyarlanmış modelden geliyor."
+        )
     reasons = domain_reasons(domain)
     if reasons:
         lines.append(
