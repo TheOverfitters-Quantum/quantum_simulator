@@ -4,7 +4,7 @@ Bu belge, Haziran–Ağustos 2026 proje belgelerinden (Proposal, Spesifikasyon, 
 PKE-Plan, HLD) sonra alınan kapsam kararlarını kaydeder. Belgelerdeki FR/NFR/PR
 maddeleri geçerliliğini korur; **çelişki olduğunda bu belge önceliklidir.**
 
-Son güncelleme: 2026-12-13 (KD-17: az örnekle cihaz uyarlaması)
+Son güncelleme: 2026-12-15 (KD-17: büyük cihazlarda ölçüm sonuçları)
 
 ---
 
@@ -938,8 +938,7 @@ Karşılaştırma için eğitim alanı içinde (leave-device-out CV): twin_gbm 0
    kapatıp yalnızca twin kullanmak ve büyük devrelerde cihaz düzeyindeki sınırı
    göstermek (KD-16'da yapıldı).
 2. **Az örnekle cihaz uyarlaması:** yeni bir cihazda birkaç referans run ile twin
-   yasasını yeniden ölçeklemek (KD-17'de yöntem ve platform akışı yapıldı; büyük
-   cihazlarda ölçüm bekliyor).
+   yasasını yeniden ölçeklemek (KD-17'de yapıldı ve 12 büyük cihazda ölçüldü).
 3. **Eğitim verisini genişletmek:** Heron (CZ), Eagle (ECR) ve 10 qubite kadar
    devreler.
 
@@ -1101,7 +1100,7 @@ Seçilen yöntem için ek bulgular:
   (casablanca). k≥8'de kabul edilen her kayma ya iyileştirdi ya nötr kaldı.
 * **Uyarı:** Geliştirme seti küçük; k başına 6 uyarlama var. Satırlar arasındaki
   üçüncü ondalık farkları gürültü düzeyinde. Yöntem bu sette seçildiği için buradaki
-  sayılar iyimserdir. Asıl ölçüm, dokunulmamış büyük cihazlarda yapılacak.
+  sayılar iyimserdir. Asıl ölçüm dokunulmamış büyük cihazlarda yapıldı (aşağıda).
 
 **Ön deneme** (doğrulama kontrolü olmadan, yalnızca seviye kayması, k=8; yöntem
 seçilmeden önce): Heron'da TVD düştü:
@@ -1119,20 +1118,85 @@ Twin ise varsayılan bir frekans farkıyla ZZ öngörüyor. Uyarlama bunu birka�
 buldu. Falcon ve Eagle'da kontrolsüz kayma karışık sonuç verdi; doğrulama kontrolü bu
 yüzden eklendi. Bu sayılar ön denemedir, sonuç değildir.
 
-**Henüz yapılmadı:** Seçilen yöntemin Falcon, Eagle ve Heron'daki 12 cihazda ölçümü.
-Bu ölçüm bellek yoğun olduğu için Colab'da koşturulacak. Sonuçlar gelince bu bölüm
-güncellenecek.
+**Büyük cihazlarda sonuç** (2026-12-15; Colab, commit `0273b31`): Seçilen yöntem
+hiç değiştirilmeden, KD-15'in alan dışı setlerinde ölçüldü. Bu cihazlar yöntem
+seçilirken kullanılmadı. Cihazlar:
+* Falcon CX 27q: fake_hanoi, fake_kolkata, fake_mumbai, fake_auckland
+* Eagle ECR 127q: fake_brisbane, fake_sherbrooke, fake_kyiv, fake_osaka
+* Heron CZ 133q: fake_torino
+* Heron CZ 156q: fake_fez, fake_kingston, fake_marrakesh
+
+Kurulum geliştirme setiyle aynı: her k için cihaz başına 2 rastgele kalibrasyon
+seçimi (k başına 24 uyarlama); test seti cihazın diğer bütün run'ları; devreler en
+fazla 10 qubit. Değerler TVD; parantezde kapatılan açık. "Korumalı" KD-16'nın
+uyarlamasız tahmini, "uyarlanmış" bu bölümdeki politika (kabul edilmezse korumalı
+tahmin aynen kalır).
+
+| Grup | k | Kabul | Korumalı | Uyarlanmış | Kâhin |
+|---|---|---|---|---|---|
+| **Hepsi** | 4 | %54 | 0.0659 (%72) | 0.0648 (%73) | 0.0601 (%77) |
+| | 8 | %50 | 0.0672 (%72) | 0.0648 (%74) | 0.0610 (%78) |
+| | 16 | %58 | 0.0693 (%72) | **0.0655 (%75)** | 0.0636 (%77) |
+| CZ 156q | 4 | %100 | 0.0526 (%57) | 0.0478 (%67) | 0.0444 (%74) |
+| | 16 | %100 | 0.0556 (%58) | **0.0496 (%70)** | 0.0473 (%75) |
+| CZ 133q | 4 | %50 | 0.0647 (%54) | 0.0624 (%58) | 0.0599 (%62) |
+| | 16 | %100 | 0.0702 (%53) | 0.0681 (%56) | 0.0646 (%61) |
+| CX 27q | 4 | %25 | 0.0754 (%70) | 0.0749 (%70) | 0.0665 (%77) |
+| | 16 | %62 | 0.0786 (%70) | 0.0723 (%75) | 0.0705 (%77) |
+| ECR 127q | 4 | %50 | 0.0667 (%80) | 0.0681 (%79) | 0.0654 (%81) |
+| | 16 | %12 | 0.0701 (%80) | 0.0701 (%80) | 0.0687 (%81) |
+
+Cihaz düzeyinde, k=16:
+
+| Cihaz | Kabul | Korumalı | Uyarlanmış | Kâhin |
+|---|---|---|---|---|
+| fake_hanoi | %100 | 0.1145 | **0.0884** | 0.0813 |
+| fake_fez | %100 | 0.0560 | **0.0467** | 0.0444 |
+| fake_marrakesh | %100 | 0.0500 | 0.0461 | 0.0441 |
+| fake_kingston | %100 | 0.0609 | 0.0561 | 0.0535 |
+| fake_torino | %100 | 0.0702 | 0.0681 | 0.0646 |
+| fake_auckland | %100 | 0.0626 | 0.0618 | 0.0635 |
+| fake_kyiv | %50 | 0.0643 | 0.0642 | 0.0619 |
+| fake_kolkata | %50 | 0.0589 | 0.0606 | 0.0607 |
+| fake_brisbane, fake_mumbai, fake_osaka, fake_sherbrooke | %0 | değişmedi | | |
+
+Bulgular:
+* **Uyarlama, twin'in seviyesinin kaydığı yerde işe yarıyor.** Heron 156q'de
+  model–kâhin farkının %59–72'si kapandı (k=16: 0.0556 → 0.0496, kâhin 0.0473); KD-15'teki
+  en zayıf grup en çok iyileşen oldu. Falcon'da fake_hanoi'de
+  TVD %23 düştü. Bu iki cihaz grubunda kabul oranı da yüksek.
+* **Twin'in zaten tavana yakın olduğu yerde kazanç yok.** Eagle'da ve Falcon'un
+  çoğunda twin ile kâhin arasındaki fark 0.0025'ten az; kâhinden iyi olduğu cihazlar bile var
+  (kolkata, auckland, osaka). Burada kayma ancak gürültüyü öğrenebilir.
+* **Doğrulama kontrolü çoğunlukla koruyor, ama her zaman değil.** Kabul edilip testte
+  hatayı artıran uyarlamalar: fake_sherbrooke k=4 (0.0658 → 0.0698), fake_kyiv k=4
+  (0.0625 → 0.0646), fake_kolkata her k'da (en çok +%3). En kötü durum, en iyi
+  durumdaki kazançtan (%17–23) çok küçük. Reddedilen her cihazda tahmin aynen kaldı.
+* **Daha çok devre daha çok kazanç:** tüm cihazlarda k=4, 8, 16 için 0.0659 → 0.0648,
+  0.0672 → 0.0648, 0.0693 → 0.0655. k=16'da kalan model–kâhin farkının yaklaşık üçte
+  ikisi kapandı. "En az 8 devre" önerisi geçerli.
+* **Küçük devrelerle bulunan kayma büyük devrelere aktarılıyor.** Kalibrasyon
+  devreleri eğitimdeki boyutta, ama test devreleri 10 qubite kadar. Eğitimdekinden
+  büyük devrelerde de TVD düştü (k=16: 0.0923 → 0.0882).
+* **GBM'siz sunma kararı doğrulandı.** Uyarlanmış twin + GBM çoğu grupta yalnız
+  uyarlanmış twin'den kötü (CZ 156q, k=16: 0.0529 ve 0.0496). Tek istisna CZ 133q
+  (0.0005–0.0008).
+* **Kapsama bozulmadı:** %90 sınırın kapsaması uyarlamasız %94–95, uyarlamalı
+  %94–96. fake_kingston uyarlamadan önce de %90'ın altındaydı (%85–87) ve öyle kaldı.
 
 **Bilinen sınırlar:**
 * Gizli hata çarpanları kuplör başına değişiyor (KD-04). Cihaz düzeyindeki bir kayma
   yalnızca ortalamayı düzeltir. Kalibrasyon devreleri başka kuplörleri kullandığında
   kazanç sınırlı kalır.
-* Kayma küçük devrelerle bulunuyor ve büyük devrelere aktarılıyor; büyük devrelerdeki
-  etkisi ayrıca ölçülmeli.
+* Doğrulama kontrolü az devreyle gürültülü: özellikle k=4'te, twin'in zaten tavana yakın olduğu
+  cihazlarda zararlı kaymaları kabul edebiliyor (yukarıda). Kabul için bir pay şartı ya
+  da k=4'te uyarlamanın kapatılması denenebilir. Bu sette ayarlanırsa, ayarlandığı
+  sette ölçülmüş olur; bağımsız bir sette yeniden ölçülmeli.
 * Belirsizlik modeli yeniden kalibre edilmiyor. Geliştirme setinde sınır tutuyor
   (%98–99), ama hata düştüğünde sınır gereğinden geniş kalıyor.
 
-**Yeniden üretme** (`services/worker` içinde; ağır, büyük cihazlar için Colab önerilir):
+**Yeniden üretme** (`services/worker` içinde; ağır, büyük cihazlar için Colab:
+[`notebooks/kd17_colab.ipynb`](../notebooks/kd17_colab.ipynb) bütün ölçümü koşturur):
 
 ```bash
 python -m app.ml.adapt --bundle ../../data/models/<id> --data ../../data/datasets/dom_small \

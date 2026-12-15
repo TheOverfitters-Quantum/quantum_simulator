@@ -52,7 +52,7 @@ Kararların gerekçesi için bkz. [decisions.md](decisions.md).
 - [x] Platform koruması: alan dışı girdiyi etiketle, alan dışında GBM artığını kapat, büyük devrede cihaz düzeyi sınırı göster (KD-16)
 - [ ] Hata seviyesi modelinin büyük devrelerde de beklenen hatayı izlemesi (karşılaştırmadaki ayırt edilebilirlik eşiği buna bağlı)
 - [x] Az örnekle yeni cihaza uyarlama: yöntem, doğrulama kontrolü, registry komutu, API kaydı ve worker'da kullanım (KD-17)
-- [ ] Uyarlamanın Falcon/Eagle/Heron'da ölçümü (Colab'da; KD-17'yi sonuçla güncelle)
+- [x] Uyarlamanın Falcon/Eagle/Heron'da ölçümü (KD-17): Heron'da kazanç büyük, Eagle'da nötr
 - [ ] Eğitim verisini genişletme: Heron (CZ), Eagle (ECR), 10 qubite kadar devreler
 - [ ] Twin'i yanlış hata ailesine karşı genişletme
 
