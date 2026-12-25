@@ -37,7 +37,7 @@ def test_graph_matches_ops(views):
         ops = v.run.transpile["ops"]
         assert g.x.shape == (len(ops), len(NODE_FEATURES))
         assert np.isfinite(g.x).all()
-        assert (g.edge_src < g.edge_dst).all()  # DAG: kenarlar ileri yönlü
+        assert (g.edge_src < g.edge_dst).all()  # DAG: edges point forward
         assert g.num_wires == len({q for _, qs, _ in ops for q in qs})
         measured = [m for m in v.run.transpile["measured_qubits"] if m is not None]
         assert (g.clbit_wire >= 0).sum() == len(measured)
@@ -62,7 +62,7 @@ def test_scatter_helpers():
 def test_untrained_model_reproduces_prior(views, use_graph):
     model = NeuralCorrectionModel(use_graph=use_graph, epochs=0).fit(views)
     for v, p in zip(views, model.predict(views)):
-        assert tvd(p, v.fix) < 0.01  # yalnızca aday kümesi kırpması kadar fark
+        assert tvd(p, v.fix) < 0.01  # differs only by the candidate-set truncation
 
 
 def test_training_is_deterministic_and_reduces_loss(views):
@@ -90,7 +90,7 @@ def test_oracle_beats_readout_fix_on_average(dataset, views):
     fix = np.mean([tvd(v.fix, v.run.reference) for v in coherent])
     orc = np.mean([tvd(oracle.predict(v.run), v.run.reference) for v in coherent])
     assert orc < fix
-    assert oracle.predict(coherent[0].run) is oracle.predict(coherent[0].run)  # önbellek
+    assert oracle.predict(coherent[0].run) is oracle.predict(coherent[0].run)  # cached
 
 
 def test_learned_twin_fits_and_predicts(dataset, views):
@@ -101,7 +101,7 @@ def test_learned_twin_fits_and_predicts(dataset, views):
     twin = LearnedTwin(dataset.circuits_qasm, dataset.calibrations, max_pairs=40, max_evals=40).fit(train)
     law = twin.learned_law()
     assert set(law["theta"]) == set(EDGE_FEATURES) and set(law["phi"]) == set(PAIR_FEATURES)
-    assert law["train_tvd"] <= twin.history[0] + 1e-12  # başlangıçtan kötü olamaz
+    assert law["train_tvd"] <= twin.history[0] + 1e-12  # cannot be worse than the start
     preds = twin.predict(test)
     assert len(preds) == len(test)
     for v, p in zip(test, preds):
@@ -128,7 +128,7 @@ def test_twin_residual_models_in_evaluate(dataset, views):
         views, "device", 3, models=("twin", "twin_gbm"), log=lambda *_: None, context=context,
     )
     assert set(report["overall"]["tvd"]) == {"baseline", "readout_fix", "twin", "twin_gbm"}
-    assert len(report["twin_learned_law"]) == 3  # twin her fold'da bir kez eğitilir
+    assert len(report["twin_learned_law"]) == 3  # the twin is trained once per fold
 
 
 def test_twin_saturation_law():

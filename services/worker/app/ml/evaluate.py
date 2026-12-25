@@ -1,38 +1,38 @@
-"""Grup bazlı değerlendirme (KD-05).
+"""Group-based evaluation (KD-05).
 
-Rastgele satır bölmesi aynı devreyi veya cihazı hem eğitimde hem testte bırakır ve
-sonucu şişirir. Bu yüzden bölme her zaman bir grup üzerinden yapılır:
+A random row split leaves the same circuit or device in both training and test and
+inflates the result. So the split is always done over a group:
 
-| ``--split`` | Test kümesinde ne yeni? | Soru |
+| ``--split`` | What is new in the test set? | Question |
 |---|---|---|
-| ``device`` | cihaz (leave-device-out) | Hiç görmediği cihaza genelleşiyor mu? **Ana sonuç.** |
-| ``circuit`` | devre | Hiç görmediği devreye genelleşiyor mu? |
-| ``family`` | devre ailesi | Farklı yapıdaki devrelere genelleşiyor mu? |
-| ``drift`` | drift örneği | Aynı cihazın başka bir gününe genelleşiyor mu? |
+| ``device`` | device (leave-device-out) | Does it generalise to a device it never saw? **Main result.** |
+| ``circuit`` | circuit | Does it generalise to a circuit it never saw? |
+| ``family`` | circuit family | Does it generalise to circuits of a different structure? |
+| ``drift`` | drift sample | Does it generalise to another day of the same device? |
 
-Karşılaştırılan yöntemler (hepsi referansa uzaklıkla ölçülür):
+Compared methods (all measured by distance to the reference):
 
-* ``baseline`` — Qiskit Aer, bildirilen kalibrasyon
-* ``readout_fix`` — baseline + analitik asimetrik readout düzeltmesi (ML değil)
-* ``gbm`` — ``readout_fix`` üstüne gradient boosting düzeltmesi (özet özellikler)
-* ``mlp`` — aynı sinir ağı skorlayıcısı, graf olmadan (özet özellikler)
-* ``gnn`` — devre DAG'ı üzerinde GNN + aynı skorlayıcı; ``gnn − mlp`` farkı devre
-  yapısının katkısıdır
-* ``gnn_gbm`` — hibrit: GNN, GBM tahmininin üstüne kalan farkı öğrenir
-* ``twin`` — öğrenilmiş gürültü modeli: hata parametrelerini bildirilen kalibrasyondan
-  tahmin eder, dağılımı Qiskit Aer hesaplar (bkz. ``twin.py``)
-* ``twin_gbm`` / ``twin_gnn`` — twin tahmininin üstüne GBM / GNN artık düzeltmesi.
-  Twin'in yalnızca ~10 parametresi olduğundan eğitim kümesindeki tahminleri doğrudan
-  kullanılır (aşırı uyum ihmal edilebilir).
+* ``baseline`` — Qiskit Aer, reported calibration
+* ``readout_fix`` — baseline + analytic asymmetric readout correction (not ML)
+* ``gbm`` — gradient boosting correction on top of ``readout_fix`` (summary features)
+* ``mlp`` — the same neural scorer, without the graph (summary features)
+* ``gnn`` — GNN on the circuit DAG + the same scorer; the ``gnn − mlp`` difference is
+  what circuit structure contributes
+* ``gnn_gbm`` — hybrid: the GNN learns the gap left on top of the GBM prediction
+* ``twin`` — learned noise model: predicts error parameters from the reported
+  calibration and Qiskit Aer computes the distribution (see ``twin.py``)
+* ``twin_gbm`` / ``twin_gnn`` — GBM / GNN residual correction on top of the twin.
+  The twin has only ~10 parameters, so its predictions on the training set are used
+  directly (overfitting is negligible).
 * ``--uncertainty M`` — for model M, also an expected error and a conformal upper
   bound per run (FR-10, see ``uncertainty.py``), trained on out-of-fold errors
-* ``oracle`` (``--oracle``) — model değil; gizli çarpanlar ve drift dışındaki her
-  şeyi bilen tavan (bkz. ``oracle.py``)
+* ``oracle`` (``--oracle``) — not a model; a ceiling that knows everything except the
+  hidden factors and the drift (see ``oracle.py``)
 
-``floor``: referansın kendisi sonlu shot ile örneklendiği için mükemmel bir tahmin
-bile sıfır TVD alamaz; bu sütun o beklenen gürültü tabanıdır.
+``floor``: the reference itself is sampled with finite shots, so even a perfect
+prediction cannot reach zero TVD; this column is that expected noise floor.
 
-Örnek::
+Example::
 
     python -m app.ml.evaluate --data ../../data/datasets/v1 --split device --out report.json
 """
@@ -85,7 +85,7 @@ def _make_model(name: str, seed: int, overrides: dict | None = None, context: di
         if not context:
             raise ValueError("twin modeli devre QASM'larına ve kalibrasyonlara ihtiyaç duyar (context).")
         return LearnedTwin(context["qasm"], context["calibrations"], seed=seed, **context.get("twin", {}))
-    from app.ml.gnn import NeuralCorrectionModel  # torch yalnızca gerektiğinde
+    from app.ml.gnn import NeuralCorrectionModel  # torch only when needed
 
     prior = "gbm" if name == "gnn_gbm" else "readout_fix"
     return NeuralCorrectionModel(use_graph=name.startswith("gnn"), prior=prior, seed=seed, **(overrides or {}))
@@ -259,7 +259,7 @@ def _summary_block(rows: list[dict], models: tuple[str, ...]) -> dict:
     base, fix = out["tvd"]["baseline"], out["tvd"]["readout_fix"]
     out["tvd_improvement_vs_baseline"] = {m: (1 - out["tvd"][m] / base) if base > 0 else 0.0 for m in methods}
     out["tvd_improvement_vs_readout_fix"] = {m: (1 - out["tvd"][m] / fix) if fix > 0 else 0.0 for m in methods}
-    # Kaçırılabilir hata: tabanın üstünde kalan kısmın ne kadarı kapatıldı.
+    # Closable error: how much of the part above the floor was closed.
     gap = base - out["floor"]
     out["gap_closed"] = {m: (base - out["tvd"][m]) / gap if gap > 0 else 0.0 for m in methods}
     out["error_level_mae"] = {

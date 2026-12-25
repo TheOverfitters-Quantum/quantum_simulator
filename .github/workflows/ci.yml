@@ -7,7 +7,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11", cache: pip }
-      - name: Bağımlılıklar
+      - name: Dependencies
         run: |
           pip install -e "packages/quant_core[test]"
           pip install -r services/api/requirements.txt httpx fakeredis moto
@@ -15,7 +15,7 @@ jobs:
           pip install -r services/worker/requirements.txt
       - name: quant_core testleri
         run: pytest packages/quant_core
-      - name: API testleri (SQLite + Alembic migration'ları)
+      - name: API tests (SQLite + Alembic migrations)
         run: pytest services/api
-      - name: Worker testleri (veri seti, ML, iş kuyruğu)
+      - name: Worker tests (dataset, ML, job queue)
         run: pytest services/worker

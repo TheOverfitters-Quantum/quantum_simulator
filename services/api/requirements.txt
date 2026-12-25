@@ -1,4 +1,4 @@
-# Qiskit bağımlılıkları packages/quant_core üzerinden gelir (KD-03).
+# Qiskit dependencies come through packages/quant_core (KD-03).
 fastapi>=0.110
 uvicorn[standard]>=0.29
 pydantic>=2.6
@@ -6,7 +6,7 @@ sqlalchemy>=2.0
 alembic>=1.13
 psycopg2-binary>=2.9
 redis>=5.0
-# Kimlik doğrulama (SS-03): JWT ve argon2id şifre özetleri
+# Authentication (SS-03): JWT and argon2id password hashes
 PyJWT>=2.8
 argon2-cffi>=23.1
 boto3>=1.34

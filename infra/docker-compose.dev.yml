@@ -1,5 +1,5 @@
-# Profil 1 — Geliştirme: tek makine, fake backend kalibrasyonu (KD-02).
-# Eski create_all şemasından geçiyorsan bir kez: docker compose ... down -v
+# Profile 1 — Development: single machine, fake backend calibration (KD-02).
+# If you are moving from the old create_all schema, run once: docker compose ... down -v
 services:
   postgres:
     image: postgres:16

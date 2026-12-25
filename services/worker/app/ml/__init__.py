@@ -1,5 +1,5 @@
-"""SS-07 ML: baseline dağılımına uygulanacak düzeltmeyi öğrenen modeller (KD-05).
+"""SS-07 ML: models that learn the correction to apply to the baseline distribution (KD-05).
 
-Bu paket Qiskit'e dokunmaz; yalnızca veri seti üreticinin yazdığı JSON dosyalarını
-okur. Böylece eğitim, simülasyon kütüphanesinden bağımsız çalışır.
+This package does not touch Qiskit; it only reads the JSON files the dataset generator
+writes. So training runs independently of the simulation library.
 """

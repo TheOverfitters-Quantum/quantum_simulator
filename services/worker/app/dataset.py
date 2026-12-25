@@ -1,20 +1,20 @@
-"""Sürümlü veri seti üretici (Faz 2, KD-04, NFR-10).
+"""Versioned dataset generator (Phase 2, KD-04, NFR-10).
 
-Benchmark havuzu × cihazlar × drift örnekleri için ideal, baseline ve sentetik
-referans dağılımlarını üretir ve bir klasöre yazar:
+Produces ideal, baseline and synthetic reference distributions for benchmark pool ×
+devices × drift samples and writes them to a directory:
 
-| Dosya | İçerik | ML girdisi mi? |
+| File | Contents | ML input? |
 |---|---|---|
-| ``circuits.jsonl`` | devre QASM'ı, aile, parametreler, mantıksal özellikler, ideal dağılım | evet |
-| ``calibrations.jsonl`` | cihazların *bildirilen* kalibrasyonu (qubit + kapı) | evet |
-| ``runs.jsonl.gz`` | (devre, cihaz, drift) başına transpile bilgisi, baseline ve referans dağılımı, metrikler | evet (referans = hedef) |
-| ``drifts.jsonl`` | gizli günlük kalibrasyon sapmaları | **hayır** — yalnızca analiz |
-| ``systematics.jsonl`` | gizli kalıcı koherent hatalar (cihaz başına) | **hayır** — yalnızca analiz |
-| ``manifest.json`` | sürümler, yapılandırma, cihaz checksum'ları, dosya sha256'ları | — |
+| ``circuits.jsonl`` | circuit QASM, family, parameters, logical features, ideal distribution | yes |
+| ``calibrations.jsonl`` | the devices' *reported* calibration (qubits + gates) | yes |
+| ``runs.jsonl.gz`` | per (circuit, device, drift): transpile info, baseline and reference distributions, metrics | yes (reference = target) |
+| ``drifts.jsonl`` | hidden daily calibration drifts | **no** — analysis only |
+| ``systematics.jsonl`` | hidden persistent coherent errors (per device) | **no** — analysis only |
+| ``manifest.json`` | versions, configuration, device checksums, file sha256s | — |
 
-Aynı yapılandırma + aynı kütüphane sürümleri → bayt bayt aynı dosyalar.
+Same configuration + same library versions → byte-for-byte identical files.
 
-Örnek::
+Example::
 
     python -m app.dataset --out data/v1 --devices fake_manila,fake_lima --max-qubits 5
 """
@@ -77,7 +77,7 @@ def _versions() -> dict[str, str]:
 
 
 class _JsonlWriter:
-    """Satır sayan JSONL yazıcı; ``.gz`` uzantısında deterministik gzip (mtime=0)."""
+    """JSONL writer that counts rows; deterministic gzip (mtime=0) for ``.gz`` paths."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -220,7 +220,7 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
         "files": {
             name: {"rows": w.rows, "sha256": _sha256(w.path)} for name, w in sorted(writers.items())
         },
-        "hidden_files": ["drifts.jsonl", "systematics.jsonl"],  # ML eğitiminde kullanılmaz
+        "hidden_files": ["drifts.jsonl", "systematics.jsonl"],  # never used in ML training
     }
     (out_dir / "manifest.json").write_text(_dumps(manifest) + "\n", encoding="utf-8")
     log(f"Bitti: {writers['runs.jsonl.gz'].rows} run, {time.monotonic() - started:.1f} s → {out_dir}")

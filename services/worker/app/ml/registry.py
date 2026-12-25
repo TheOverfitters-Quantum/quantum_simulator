@@ -21,15 +21,15 @@ Commands::
     python -m app.ml.registry train --data D --store ../../data/models [--cv-folds 3]
     python -m app.ml.registry predict --bundle ../../data/models/<id> --qasm bell.qasm --device fake_manila
     python -m app.ml.registry register --bundle ../../data/models/<id> --api http://localhost:8000 \
-        --email yonetici@example.org   # model_manager; şifre API_PASSWORD ya da sorulur
+        --email manager@example.org   # model_manager; password from API_PASSWORD or prompted
     python -m app.ml.registry adapt --bundle ../../data/models/<id> --device fake_fez \
-        --measurements olcumler.json --out uyarlama.json        # KD-17, çevrimdışı
-    python -m app.ml.registry register-adaptation --adaptation uyarlama.json --api http://localhost:8000 \
-        --email yonetici@example.org
+        --measurements measurements.json --out adaptation.json  # KD-17, offline
+    python -m app.ml.registry register-adaptation --adaptation adaptation.json --api http://localhost:8000 \
+        --email manager@example.org
 
-``olcumler.json``: ``{"measurements": [{"qasm": "...", "counts": {"00": 2010, ...}}, ...]}``
-(``qasm`` yerine dosyaya göre yol olarak ``qasm_file`` da verilebilir). Kalibrasyon
-devreleri iki-qubit kapı içermeli; en az 8 devre önerilir (KD-17).
+``measurements.json``: ``{"measurements": [{"qasm": "...", "counts": {"00": 2010, ...}}, ...]}``
+(instead of ``qasm``, ``qasm_file`` can give a path relative to the file). Calibration
+circuits must contain two-qubit gates; at least 8 circuits are recommended (KD-17).
 """
 from __future__ import annotations
 
