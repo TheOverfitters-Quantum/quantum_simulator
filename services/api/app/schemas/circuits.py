@@ -1,11 +1,11 @@
-"""FR-01..FR-05 istek/yanıt sözleşmeleri (Analiz Raporu 3.2, 4.3)."""
+"""FR-01..FR-05 request/response contracts (Analysis Report 3.2, 4.3)."""
 from typing import Optional
 
 from pydantic import BaseModel, Field
 
 
 class CircuitInput(BaseModel):
-    """FR-01: Devre girişi. OpenQASM 3.0 birincil format (PR-03)."""
+    """FR-01: circuit input. OpenQASM 3.0 is the primary format (PR-03)."""
 
     qasm: str = Field(..., description="OpenQASM 3.0 (veya 2.0) devre metni.")
     device_id: Optional[str] = Field(
@@ -16,7 +16,7 @@ class CircuitInput(BaseModel):
 
 
 class ValidationError_(BaseModel):
-    """NFR-03: sistem çökmeden, satır/alan açıklamalı hata döner."""
+    """NFR-03: return an error with line/field detail instead of crashing."""
 
     code: str
     message: str
@@ -25,7 +25,7 @@ class ValidationError_(BaseModel):
 
 
 class CircuitFeatures(BaseModel):
-    """FR-04: mantıksal devrenin özellikleri (cihazdan bağımsız)."""
+    """FR-04: features of the logical circuit (independent of the device)."""
 
     num_qubits: int
     num_clbits: int
@@ -39,7 +39,7 @@ class CircuitFeatures(BaseModel):
 
 
 class TranspilationInfo(BaseModel):
-    """FR-04/FR-05: cihaza uyarlanmış devre ve fiziksel qubit eşlemesi."""
+    """FR-04/FR-05: the circuit adapted to the device and its physical qubit mapping."""
 
     optimization_level: int
     seed_transpiler: int
@@ -56,7 +56,7 @@ class TranspilationInfo(BaseModel):
 
 
 class CircuitValidationResult(BaseModel):
-    """UC-01 sonucu. Geçersiz devrede HTTP 422 ile ``valid=false`` ve ``errors`` döner."""
+    """UC-01 result. An invalid circuit returns HTTP 422 with ``valid=false`` and ``errors``."""
 
     valid: bool
     circuit_hash: Optional[str] = None

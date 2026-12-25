@@ -1,10 +1,10 @@
-"""SS-05 Kalibrasyon — fake backend kaynağı (KD-02).
+"""SS-05 Calibration — fake backend source (KD-02).
 
-Veri, emekli IBM cihazlarının gerçek kalibrasyon kayıtlarıdır. ``source`` alanı her
-zaman "open-source-fake-backend" olarak döner; canlı cihaz verisiymiş gibi
-gösterilmez (HLD 3.8.4 güvenli bozunma).
+The data are real calibration records of retired IBM devices. The ``source`` field is
+always "open-source-fake-backend"; it is never shown as if it were live device data
+(HLD 3.8.4 graceful degradation).
 
-Snapshot'lar append-only'dir: aynı cihazın aynı kalibrasyonu bir kez yazılır.
+Snapshots are append-only: the same calibration of the same device is written once.
 """
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/calibration", tags=["calibration"], dependencies=[De
 
 @router.get("/backends")
 def get_backends() -> dict:
-    """Kullanılabilir cihazlar ve qubit sayıları."""
+    """Available devices and their qubit counts."""
     return {"source": SOURCE_FAKE_BACKEND, "backends": list_devices()}
 
 
@@ -27,7 +27,7 @@ def get_backends() -> dict:
 def get_backend_snapshot(
     device_id: str, include_details: bool = False, db: Session = Depends(get_db)
 ) -> dict:
-    """Cihazın kalibrasyon snapshot'ı: özet, ve istenirse qubit/kapı bazlı ayrıntı."""
+    """The device's calibration snapshot: a summary and, on request, per-qubit/per-gate detail."""
     try:
         row, snap, created = get_or_create_snapshot(db, device_id)
     except UnknownDeviceError:

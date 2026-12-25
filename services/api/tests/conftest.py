@@ -1,7 +1,7 @@
-"""API testleri: geçici SQLite veritabanı, şema Alembic migration'larıyla kurulur.
+"""API tests: a temporary SQLite database whose schema is built by the Alembic migrations.
 
-Böylece her test koşusu migration'ların modellerle uyumlu olduğunu da doğrular.
-PostgreSQL'e özgü davranış (JSONB, UUID) burada test edilmez.
+So every test run also checks that the migrations match the models.
+PostgreSQL-specific behaviour (JSONB, UUID) is not tested here.
 """
 import os
 from pathlib import Path

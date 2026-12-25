@@ -1,10 +1,10 @@
-"""HLD 3.5.3 kavramsal şemanın PostgreSQL karşılığı (Faz 1 kapsamı).
+"""PostgreSQL form of the HLD 3.5.3 conceptual schema.
 
-Analiz Raporu 4.3 alan modeli: KuantumDevresi, DevreÖzellikleri,
-KalibrasyonAnlıkGörüntüsü, AnalizOturumu. SimülasyonÇalıştırması, GürültüTahmini
-ve ModelSürümü Faz 2–3'te eklenecek.
+Domain model of Analysis Report 4.3 (quantum circuit, circuit features, calibration
+snapshot, analysis session) plus the tables added since: user, simulation job, model
+version, device comparison and device adaptation.
 
-Şema değişikliği = yeni Alembic migration'ı (services/api/alembic).
+A schema change = a new Alembic migration (services/api/alembic).
 """
 import uuid
 from datetime import datetime, timezone
@@ -50,7 +50,7 @@ USER_ROLES = ("user", "model_manager", "admin")
 
 
 class User(Base):
-    """Kullanıcı (SS-03). Passwords are argon2 hashes, never stored or logged in clear.
+    """User (SS-03). Passwords are argon2 hashes, never stored or logged in clear.
 
     Roles: ``user`` (own circuits, jobs and reports), ``model_manager`` (also writes the
     model registry), ``admin`` (everything, and user management). ``token_version`` is
@@ -73,7 +73,7 @@ class User(Base):
 
 
 class Circuit(Base):
-    """KuantumDevresi. circuit_hash: FR-01 kabul kriteri — aynı devre → aynı hash."""
+    """Quantum circuit. circuit_hash: FR-01 acceptance criterion — same circuit → same hash."""
 
     __tablename__ = "circuits"
 
@@ -88,7 +88,7 @@ class Circuit(Base):
 
 
 class CircuitFeature(Base):
-    """DevreÖzellikleri (FR-04) — mantıksal devre, cihazdan bağımsız."""
+    """Circuit features (FR-04) — of the logical circuit, independent of the device."""
 
     __tablename__ = "circuit_features"
 
@@ -108,10 +108,10 @@ class CircuitFeature(Base):
 
 
 class CalibrationSnapshot(Base):
-    """KalibrasyonAnlıkGörüntüsü — append-only (HLD 3.5.4).
+    """Calibration snapshot — append-only (HLD 3.5.4).
 
-    Aynı cihazın aynı kalibrasyonu (device_id + checksum) ikinci kez yazılmaz.
-    calibrated_at cihazın kalibrasyon tarihidir; fetched_at verinin okunduğu an.
+    The same calibration of the same device (device_id + checksum) is never written twice.
+    calibrated_at is the device's calibration date; fetched_at is when the data was read.
     """
 
     __tablename__ = "calibration_snapshots"
@@ -134,7 +134,7 @@ class CalibrationSnapshot(Base):
 
 
 class QubitCalibration(Base):
-    """Qubit bazlı kalibrasyon. Eksik değer NULL'dır, uydurulmaz (A-02)."""
+    """Per-qubit calibration. A missing value is NULL, never made up (A-02)."""
 
     __tablename__ = "qubit_calibrations"
     __table_args__ = (UniqueConstraint("snapshot_id", "qubit"),)
@@ -154,7 +154,7 @@ class QubitCalibration(Base):
 
 
 class GateCalibration(Base):
-    """Kapı ve kuplör bazlı kalibrasyon; qubits sıralı listedir (ör. [0, 1])."""
+    """Per-gate and per-coupler calibration; qubits is an ordered list (e.g. [0, 1])."""
 
     __tablename__ = "gate_calibrations"
 
@@ -169,9 +169,9 @@ class GateCalibration(Base):
 
 
 class CircuitTranspilation(Base):
-    """Devrenin belirli bir cihaz kalibrasyonuna transpile edilmiş hâli (FR-04, FR-05).
+    """The circuit transpiled to one device calibration (FR-04, FR-05).
 
-    Aynı devre + aynı snapshot + aynı transpiler ayarı → tek kayıt.
+    Same circuit + same snapshot + same transpiler settings → one row.
     """
 
     __tablename__ = "circuit_transpilations"
@@ -197,9 +197,9 @@ class CircuitTranspilation(Base):
 
 
 class AnalysisSession(Base):
-    """AnalizOturumu — devre + cihaz kalibrasyonu + (ileride) model bağlamı.
+    """Analysis session — circuit + device calibration + model context.
 
-    Analiz Raporu 4.3: bir analiz oturumu tam olarak bir devreyi analiz eder.
+    Analysis Report 4.3: an analysis session analyses exactly one circuit.
     """
 
     __tablename__ = "analysis_sessions"
@@ -226,7 +226,7 @@ MODEL_STATUSES = ("draft", "published", "archived")
 
 
 class ModelVersion(Base):
-    """ModelSürümü (FR-15): one registered model bundle and its publishing state.
+    """Model version (FR-15): one registered model bundle and its publishing state.
 
     The bundle (fitted model + metadata.json) stays in the model store; this row keeps
     where it is (``artifact_uri``), its hash (checked before loading), what it was
@@ -272,7 +272,7 @@ JOB_STATUSES = ("queued", "running", "succeeded", "failed")
 
 
 class SimulationJob(Base):
-    """Simülasyonİşi (SS-10, FR-07/08/09/10): one asynchronous job for an analysis session.
+    """Simulation job (SS-10, FR-07/08/09/10): one asynchronous job for an analysis session.
 
     ``kinds`` says what to compute: ``ideal``, ``baseline`` and/or ``prediction`` (the
     ML model; ``model_version_id`` pins the version, chosen when the job is created).
@@ -317,7 +317,7 @@ class SimulationJob(Base):
 
 
 class Comparison(Base):
-    """Cihaz karşılaştırması (KD-13): one circuit predicted on several devices.
+    """Device comparison (KD-13): one circuit predicted on several devices.
 
     Each device that can run the circuit gets its own analysis session and an
     ideal + baseline + prediction job (``SimulationJob.comparison_id``), all with the
@@ -344,7 +344,7 @@ class Comparison(Base):
 
 
 class DeviceAdaptation(Base):
-    """Cihaz uyarlaması (KD-17): a model version's few-shot shift for one device.
+    """Device adaptation (KD-17): a model version's few-shot shift for one device.
 
     Fitted offline from circuits measured on the device (``python -m app.ml.registry
     adapt``) and registered here by a model manager, like a bundle. ``shift_theta`` and

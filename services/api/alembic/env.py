@@ -1,7 +1,7 @@
-"""Alembic ortamı — şema app.models'tan, bağlantı DATABASE_URL'den gelir.
+"""Alembic environment — the schema comes from app.models, the connection from DATABASE_URL.
 
-Yeni migration:   alembic revision --autogenerate -m "aciklama"
-Uygula:           alembic upgrade head
+New migration:    alembic revision --autogenerate -m "description"
+Apply:            alembic upgrade head
 """
 import os
 from logging.config import fileConfig
@@ -9,7 +9,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
-from app import models  # noqa: F401 — tabloları metadata'ya kaydeder
+from app import models  # noqa: F401 — registers the tables on the metadata
 from app.db import DATABASE_URL, Base
 
 config = context.config
@@ -20,7 +20,7 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    # Testler -x url=... ile geçici veritabanı verebilir.
+    # Tests can pass a temporary database with -x url=....
     return context.get_x_argument(as_dictionary=True).get("url") or os.environ.get(
         "DATABASE_URL", DATABASE_URL
     )

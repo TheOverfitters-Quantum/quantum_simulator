@@ -26,9 +26,9 @@ def add_user(body: UserCreate, db: Session = Depends(get_db)):
 
 @router.patch("/{user_id}", response_model=UserOut)
 def update_user(user_id: str, body: UserUpdate, db: Session = Depends(get_db)):
-    """Rol değiştirme, devre dışı bırakma, şifre sıfırlama. Son aktif admin kaldırılamaz.
+    """Change role, deactivate, reset password. The last active admin cannot be removed.
 
-    Devre dışı bırakma ve şifre sıfırlama kullanıcının bütün token'larını geçersiz kılar."""
+    Deactivating and resetting the password revoke all of the user's tokens."""
     user = db.get(models.User, user_id)
     if user is None:
         raise _error(404, "USER_NOT_FOUND", f"No user {user_id}")

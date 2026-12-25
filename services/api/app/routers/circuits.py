@@ -1,10 +1,10 @@
-"""SS-04 Devre İşleme — senkron hızlı yol (HLD 3.7.1).
+"""SS-04 Circuit processing — synchronous fast path (HLD 3.7.1).
 
-Akış (Analiz SC-01, adım 1–4): ayrıştır → ölçüm kontrolü → cihaz seç → cihaza sığma
-ve eşleme kontrolü (transpile) → özellik çıkar → kaydet. Bir adım başarısız olursa
-sonrakiler çalışmaz ve HTTP 422 ile tanımlı hata kodu döner (FR-02, NFR-03).
+Flow (Analysis SC-01, steps 1–4): parse → measurement check → pick device → fit and
+mapping check (transpile) → extract features → save. If a step fails, the later ones
+do not run and HTTP 422 returns a defined error code (FR-02, NFR-03).
 
-Kuantum kütüphanesi doğrudan çağrılmaz; tüm Qiskit işi quant_core'dadır (KD-03).
+The quantum library is never called directly; all Qiskit work lives in quant_core (KD-03).
 """
 import logging
 import os
@@ -36,7 +36,7 @@ DEFAULT_DEVICE_ID = os.environ.get("DEFAULT_DEVICE_ID", "fake_kolkata")
 
 
 def _rejected(code: str, message: str, line=None, field=None) -> JSONResponse:
-    # Ham devre içeriği loglanmaz (HLD 3.5.2); yalnızca hata kodu.
+    # The raw circuit text is never logged (HLD 3.5.2); only the error code.
     logger.info("circuit rejected: %s", code)
     body = CircuitValidationResult(
         valid=False,
@@ -52,7 +52,7 @@ def _rejected(code: str, message: str, line=None, field=None) -> JSONResponse:
 )
 def validate_circuit(payload: CircuitInput, db: Session = Depends(get_db),
                      user: models.User = Depends(limit_work())):
-    """FR-01..FR-05: doğrulama, cihaza göre kapasite/eşleme kontrolü, özellik çıkarımı."""
+    """FR-01..FR-05: validation, capacity/mapping check against the device, feature extraction."""
     device_id = payload.device_id or DEFAULT_DEVICE_ID
     try:
         circuit = parse_circuit(payload.qasm)
@@ -141,11 +141,11 @@ def _persist(
     transpiled: qc_ops.TranspileResult,
     owner_id: str,
 ) -> models.AnalysisSession:
-    """Circuit + özellikler + transpile + AnalysisSession'ı tek transaction'da yazar.
+    """Write the Circuit + features + transpile + AnalysisSession in one transaction.
 
-    Aynı devre tekrar gönderilirse yeni Circuit açılmaz (FR-01); aynı devre + aynı
-    kalibrasyon + aynı transpiler ayarı için transpile kaydı da tekrar kullanılır.
-    Her gönderim yeni bir analiz oturumudur.
+    Resubmitting the same circuit does not create a new Circuit (FR-01); the transpile
+    row is also reused for the same circuit + calibration + transpiler settings. Every
+    submission is a new analysis session.
     """
     circuit = db.query(models.Circuit).filter_by(circuit_hash=circuit_hash).one_or_none()
     if circuit is None:
@@ -213,9 +213,9 @@ def _persist(
 @router.get("")
 def list_circuits(limit: int = 20, db: Session = Depends(get_db),
                   user: models.User = Depends(current_user)) -> list[dict]:
-    """FR-16'nın basit bir öncüsü: devre geçmişi. Kullanıcı yalnızca kendi doğruladığı
-    devreleri görür (aynı devre başka kullanıcılarca da gönderilmiş olabilir); admin hepsini."""
-    limit = max(1, min(limit, 100))  # HLD 4.2: sınırsız liste dönülmez
+    """A simple forerunner of FR-16: circuit history. A user sees only the circuits they
+    validated (other users may have submitted the same circuit); an admin sees them all."""
+    limit = max(1, min(limit, 100))  # HLD 4.2: never return an unbounded list
     q = db.query(models.Circuit)
     if not has_role(user, "admin"):
         mine = db.query(models.AnalysisSession.circuit_id).filter(models.AnalysisSession.owner_id == user.id)

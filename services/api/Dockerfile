@@ -1,7 +1,7 @@
-# Not: build context repo köküdür (bkz. infra/docker-compose.dev.yml) —
-# packages/quant_core'u da imaja dahil edebilmek için.
+# Note: the build context is the repo root (see infra/docker-compose.dev.yml) —
+# so that packages/quant_core can be copied into the image too.
 FROM python:3.11-slim
-# PDF raporlarında Türkçe karakterler için Unicode font (app/report_pdf.py).
+# Unicode font for Turkish characters in PDF reports (app/report_pdf.py).
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
@@ -13,5 +13,5 @@ COPY services/api/app ./app
 COPY services/api/alembic ./alembic
 COPY services/api/alembic.ini .
 ENV PYTHONPATH=/app
-# Şema migration'ları uygulanmadan servis açılmaz (HLD 3.8.1).
+# The service does not start before the schema migrations are applied (HLD 3.8.1).
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
