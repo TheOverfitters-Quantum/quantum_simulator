@@ -81,7 +81,7 @@ def test_require_measurement():
     with pytest.raises(C.CircuitError) as err:
         C.require_measurement(QuantumCircuit(2))
     assert err.value.code == C.NO_MEASUREMENT
-    C.require_measurement(_ghz(2))  # hata yok
+    C.require_measurement(_ghz(2))  # no error
 
 
 # --- hash -------------------------------------------------------------------
