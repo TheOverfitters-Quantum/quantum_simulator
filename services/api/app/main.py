@@ -1,11 +1,11 @@
-"""SS-02 API & Oturum Yönetimi — giriş noktası.
+"""SS-02 API & session management — entry point.
 
-Bu modül, HLD 3.3 (SS-02) sözleşmesindeki senkron hızlı yolu barındırır:
-devre doğrulama, özellik çıkarımı ve yayımlanmış model tahmini.
-Uzun işler (simülasyon, eğitim, büyük rapor) job kuyruğuna devredilir,
-gerçek çalışma services/worker içinde yapılır.
+This module hosts the synchronous fast path of the HLD 3.3 (SS-02) contract:
+circuit validation, feature extraction and prediction with the published model.
+Long work (simulation, training, large reports) is handed to the job queue and
+runs in services/worker.
 
-Şema, uygulama açılmadan önce ``alembic upgrade head`` ile kurulur (HLD 3.8.1).
+The schema is set up with ``alembic upgrade head`` before the app starts (HLD 3.8.1).
 """
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
@@ -27,7 +27,7 @@ app = FastAPI(
 
 @app.get("/health", tags=["ops"])
 def health() -> dict:
-    """Süreç ayakta mı — bağımlılık kontrolü yapmadan hızlı cevap (HLD 3.7.5)."""
+    """Is the process up — a quick answer without checking dependencies (HLD 3.7.5)."""
     return {"status": "ok"}
 
 
@@ -61,10 +61,10 @@ def readiness(db=Depends(get_db), queue=Depends(get_queue), store=Depends(get_st
                         status_code=200 if ready else 503)
 
 
-app.include_router(auth_router.router)  # SS-03 — giriş, şifre değiştirme
-app.include_router(users.router)  # SS-03 — kullanıcı yönetimi (admin)
-app.include_router(circuits.router)  # SS-04 — devre girişi & doğrulama (FR-01..FR-05)
+app.include_router(auth_router.router)  # SS-03 — login, password change
+app.include_router(users.router)  # SS-03 — user management (admin)
+app.include_router(circuits.router)  # SS-04 — circuit input & validation (FR-01..FR-05)
 app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
-app.include_router(models.router)  # SS-11 — model registry ve yayımlama (FR-15)
-app.include_router(simulations.router)  # SS-06/07/09/10 — kuyruktaki işler, rapor ve dışa aktarma
-app.include_router(comparisons.router)  # KD-13 — cihaz karşılaştırması
+app.include_router(models.router)  # SS-11 — model registry and publishing (FR-15)
+app.include_router(simulations.router)  # SS-06/07/09/10 — queued jobs, reports and export
+app.include_router(comparisons.router)  # KD-13 — device comparison

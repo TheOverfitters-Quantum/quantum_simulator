@@ -27,7 +27,7 @@ def _token(user: models.User) -> TokenOut:
 
 @router.post("/login", response_model=TokenOut, dependencies=[Depends(limit_login)])
 def login(body: LoginRequest, db: Session = Depends(get_db)):
-    """E-posta ve şifreyle giriş; dönen ``access_token`` ``Authorization: Bearer`` başlığında kullanılır."""
+    """Log in with e-mail and password; send the returned ``access_token`` in the ``Authorization: Bearer`` header."""
     return _token(auth.authenticate(db, body.email, body.password))
 
 
@@ -38,8 +38,8 @@ def me(user: models.User = Depends(auth.current_user)):
 
 @router.get("/quota")
 def quota(user: models.User = Depends(auth.current_user), db: Session = Depends(get_db)):
-    """Kota kullanımı (KD-14): bekleyen/çalışan işler ve son 24 saatte başlatılan işler.
-    ``limit: null`` sınır yok demek (admin ya da kapatılmış sınır)."""
+    """Quota usage (KD-14): queued/running jobs and jobs started in the last 24 hours.
+    ``limit: null`` means no limit (an admin, or the limit is turned off)."""
     u = usage(db, user)
     return {k: v for k, v in u.items() if not k.startswith("_")}
 
@@ -47,7 +47,7 @@ def quota(user: models.User = Depends(auth.current_user), db: Session = Depends(
 @router.post("/password", response_model=TokenOut)
 def change_password(body: PasswordChange, user: models.User = Depends(auth.current_user),
                     db: Session = Depends(get_db)):
-    """Şifre değişince eski token'ların hepsi geçersiz olur; yeni token döner."""
+    """Changing the password revokes every old token; a new token is returned."""
     if not auth.verify_password(user.password_hash, body.current_password):
         raise _error(403, "WRONG_PASSWORD", "Current password is wrong")
     if problem := auth.password_problem(body.new_password):

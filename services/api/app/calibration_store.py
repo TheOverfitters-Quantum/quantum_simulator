@@ -1,7 +1,7 @@
-"""Kalibrasyon snapshot'larının kalıcılaştırılması (HLD 3.5.4: append-only).
+"""Persisting calibration snapshots (HLD 3.5.4: append-only).
 
-quant_core snapshot'ı üretir; bu modül onu veritabanına bir kez yazar ve aynı
-kalibrasyon için aynı satırı döndürür.
+quant_core produces the snapshot; this module writes it to the database once and
+returns the same row for the same calibration.
 """
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -13,9 +13,9 @@ from quant_core.calibration import CalibrationSnapshot, get_snapshot
 def get_or_create_snapshot(
     db: Session, device_id: str
 ) -> tuple[models.CalibrationSnapshot, CalibrationSnapshot, bool]:
-    """(satır, quant_core snapshot'ı, yeni mi) döndürür.
+    """Return (row, quant_core snapshot, is_new).
 
-    Bilinmeyen cihazda quant_core.calibration.UnknownDeviceError yükselir.
+    An unknown device raises quant_core.calibration.UnknownDeviceError.
     """
     snap = get_snapshot(device_id)
     checksum = snap.checksum
@@ -55,7 +55,7 @@ def get_or_create_snapshot(
     try:
         db.commit()
     except IntegrityError:
-        # Eşzamanlı başka bir istek aynı snapshot'ı yazdı; onunkini kullan.
+        # A concurrent request wrote the same snapshot; use its row.
         db.rollback()
         return _find(db, device_id, checksum), snap, False
     db.refresh(row)

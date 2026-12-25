@@ -1,8 +1,8 @@
-"""Kalıcı veri katmanı — HLD 3.5.1: PostgreSQL, tek doğru veri kaynağı.
+"""Persistent data layer — HLD 3.5.1: PostgreSQL, the single source of truth.
 
-Şema Alembic migration'larıyla yönetilir (HLD 3.8.1 Cold Start); bkz.
-services/api/alembic. Modeller taşınabilir tipler kullanır (Uuid, JSON), böylece
-testler SQLite üzerinde, üretim PostgreSQL üzerinde aynı şemayla çalışır.
+The schema is managed with Alembic migrations (HLD 3.8.1 Cold Start); see
+services/api/alembic. Models use portable types (Uuid, JSON), so tests run on SQLite
+and production on PostgreSQL with the same schema.
 """
 import os
 
@@ -14,7 +14,7 @@ DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://app:app@postgres:5432/app"
 )
 
-# PostgreSQL'de JSONB, diğer veritabanlarında (testlerde SQLite) düz JSON.
+# JSONB on PostgreSQL, plain JSON on other databases (SQLite in tests).
 JSONType = JSON().with_variant(JSONB(), "postgresql")
 
 Base = declarative_base()
@@ -23,7 +23,7 @@ _SessionLocal = None
 
 
 def get_engine():
-    """Motor ilk ihtiyaçta kurulur; import anında veritabanına bağlanılmaz."""
+    """The engine is created on first use; importing does not connect to the database."""
     global _engine, _SessionLocal
     if _engine is None:
         _engine = create_engine(DATABASE_URL, pool_pre_ping=True)

@@ -27,11 +27,11 @@ def count(session_factory, model) -> int:
         return db.query(model).count()
 
 
-# --- şema -------------------------------------------------------------------
+# --- schema -----------------------------------------------------------------
 
 
 def test_migrations_match_models(db_url):
-    """Model değişip migration yazılmazsa bu test kırılır."""
+    """This test breaks if a model changes without a migration."""
     engine = create_engine(db_url)
     with engine.connect() as conn:
         diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
@@ -61,7 +61,7 @@ def test_validate_bell_default_device(client):
 
 
 def test_resubmission_reuses_circuit_and_transpilation(client, session_factory):
-    """FR-01: aynı devre (yalnızca boşluk farkı) → aynı hash, aynı kayıtlar, yeni oturum."""
+    """FR-01: same circuit (whitespace only) → same hash, same rows, a new session."""
     reformatted = "\n\n" + "\n".join("  " + line for line in BELL.splitlines()) + "\n\n"
     first = client.post("/circuits/validate", json={"qasm": BELL, "device_id": "fake_manila"}).json()
     second = client.post(
@@ -95,7 +95,7 @@ def test_no_measurement_is_422(client):
 
 
 def test_capacity_depends_on_selected_device(client):
-    """KD-01: 6-qubit devre 5-qubit cihazda reddedilir, 27-qubit cihazda kabul edilir."""
+    """KD-01: a 6-qubit circuit is rejected on a 5-qubit device and accepted on a 27-qubit one."""
     six = ghz_qasm(6)
     small = client.post("/circuits/validate", json={"qasm": six, "device_id": "fake_manila"})
     assert small.status_code == 422
@@ -140,7 +140,7 @@ def test_snapshot_append_only(client, session_factory):
     second = client.get("/calibration/snapshot/fake_manila").json()
     assert first["created"] is True and second["created"] is False
     assert first["id"] == second["id"]
-    assert first["calibrated_at"].startswith("2024")  # cihazın kalibrasyon tarihi
+    assert first["calibrated_at"].startswith("2024")  # the device's calibration date
     assert count(session_factory, models.CalibrationSnapshot) == 1
     assert count(session_factory, models.QubitCalibration) == 5
 
