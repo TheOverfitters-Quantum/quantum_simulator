@@ -68,6 +68,7 @@ cp .env.example .env
 docker compose -f infra/docker-compose.dev.yml up --build
 ```
 
+- Web arayüzü: http://localhost:5173 (giriş, rol menüsü, hesap; diğer ekranlar #23–#26)
 - API: http://localhost:8000/docs
 - İlk admin'i oluştur (API yalnızca admin'in hesap açmasına izin verir):
   `docker compose -f infra/docker-compose.dev.yml exec api python -m app.manage create-user --email <e-posta> --role admin`
@@ -197,6 +198,14 @@ pip install -e "packages/quant_core[test]" -r services/api/requirements.txt -r s
 pytest packages/quant_core
 pytest services/api        # SQLite üzerinde, şema Alembic migration'larıyla kurulur
 pytest services/worker     # veri seti üretici, ML, iş kuyruğu (fakeredis)
+```
+
+Web arayüzü (Node 22):
+
+```bash
+cd apps/web && npm ci
+npm test          # API istemcisi, hata mesajları, roller, oturum
+npm run dev       # http://localhost:5173; /api istekleri localhost:8000'e gider (VITE_PROXY_TARGET)
 ```
 
 Şema değişikliği yapınca: `cd services/api && alembic revision --autogenerate -m "..."`.

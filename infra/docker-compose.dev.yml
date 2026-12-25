@@ -48,6 +48,21 @@ services:
     # SIGTERM: the current job finishes, then the worker exits.
     stop_grace_period: 2m
 
+  # Web interface with hot reload (Vite). /api is proxied to the api service, so the
+  # browser needs only http://localhost:5173.
+  web:
+    image: node:22-alpine
+    working_dir: /app
+    environment:
+      VITE_PROXY_TARGET: http://api:8000
+    depends_on: [api]
+    ports: ["5173:5173"]
+    volumes:
+      - ../apps/web:/app
+      - web-node-modules:/app/node_modules
+    command: sh -c "npm ci --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
+
 volumes:
   pgdata:
   minio-data:
+  web-node-modules:
