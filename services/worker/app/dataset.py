@@ -36,7 +36,7 @@ from quant_core.calibration import get_backend, get_snapshot
 from quant_core.circuits import CircuitError, extract_features, physical_ops, transpile_for_device
 from quant_core.distributions import FORMAT_VERSION as DISTRIBUTION_FORMAT_VERSION
 
-DATASET_FORMAT_VERSION = "4"  # 2: measured_qubits; 3: sistematik hatalar, edge_counts; 4: ops
+DATASET_FORMAT_VERSION = "4"  # 2: measured_qubits; 3: systematic errors, edge_counts; 4: ops
 DEFAULT_DEVICES = ["fake_manila", "fake_lima", "fake_quito", "fake_jakarta", "fake_lagos"]
 
 

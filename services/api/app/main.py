@@ -64,7 +64,7 @@ def readiness(db=Depends(get_db), queue=Depends(get_queue), store=Depends(get_st
 app.include_router(auth_router.router)  # SS-03 — login, password change
 app.include_router(users.router)  # SS-03 — user management (admin)
 app.include_router(circuits.router)  # SS-04 — circuit input & validation (FR-01..FR-05)
-app.include_router(calibration.router)  # SS-05 — kalibrasyon (fake backend, KD-02)
+app.include_router(calibration.router)  # SS-05 — calibration (fake backend, KD-02)
 app.include_router(models.router)  # SS-11 — model registry and publishing (FR-15)
 app.include_router(simulations.router)  # SS-06/07/09/10 — queued jobs, reports and export
 app.include_router(comparisons.router)  # KD-13 — device comparison

@@ -13,9 +13,24 @@ jobs:
           pip install -r services/api/requirements.txt httpx fakeredis moto
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r services/worker/requirements.txt
-      - name: quant_core testleri
+      - name: quant_core tests
         run: pytest packages/quant_core
       - name: API tests (SQLite + Alembic migrations)
         run: pytest services/api
       - name: Worker tests (dataset, ML, job queue)
         run: pytest services/worker
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: apps/web }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json }
+      - name: Dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
