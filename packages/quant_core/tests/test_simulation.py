@@ -42,7 +42,7 @@ def test_drift_is_deterministic_and_respects_bounds():
     assert set(a.readout) == set(range(5))
     assert all(0.5 <= v <= 3.0 for v in a.readout.values())
     assert all(0.5 <= v <= 1.0 for v in a.coherence.values())
-    assert all(x < y for x, y in a.gate_2q)  # yönsüz kuplör anahtarı
+    assert all(x < y for x, y in a.gate_2q)  # undirected coupler key
     assert a.to_dict()["drift_id"] == f"{DEV}-d3"
 
 
@@ -76,7 +76,7 @@ def test_noisy_runs_are_reproducible_and_noisy():
 
 
 def test_reference_differs_from_baseline_beyond_shot_noise():
-    """Güçlü readout sapmasıyla referans, baseline'dan atış gürültüsünden belirgin şekilde ayrılmalı."""
+    """With strong readout drift the reference must differ from the baseline by clearly more than shot noise."""
     bench = B.build("basis", 5, 0)
     spec = S.DriftSpec(readout_fraction=1.0, readout_range=(3.0, 3.0))
     nm_base = S.baseline_noise_model(DEV)
@@ -97,7 +97,7 @@ def test_systematic_is_deterministic_and_drift_independent():
     a = S.systematic_realization(DEV)
     b = S.systematic_realization(DEV, S.SystematicSpec())
     assert a == b
-    assert set(a.overrotation) == {(0, 1), (1, 2), (2, 3), (3, 4)}  # fake_manila doğrusal
+    assert set(a.overrotation) == {(0, 1), (1, 2), (2, 3), (3, 4)}  # fake_manila is linear
     assert all(0 < t <= a.spec.overrotation_max for t in a.overrotation.values())
     assert all(0 < p <= a.spec.zz_max for p in a.zz.values())
     assert a.to_dict()["device_id"] == DEV
@@ -116,7 +116,7 @@ def test_inject_systematic_only_touches_active_qubits():
     assert ops.get("rzx", 0) == tr.two_qubit_gate_count
     touched = {out.find_bit(q).index for i in out.data if i.operation.name != "barrier" for q in i.qubits}
     assert touched == set(tr.active_qubits)
-    # İdeal (gürültüsüz) çıktı değişmeli: koherent hata gürültü modelinden bağımsızdır.
+    # The ideal (noiseless) output must change: coherent error is independent of the noise model.
     assert M.tvd(S.ideal_distribution(tr.circuit), S.ideal_distribution(out)) > 1e-4
 
 
@@ -126,7 +126,7 @@ def test_transpile_edge_counts_match_two_qubit_count():
     assert all(int(k.split("-")[0]) < int(k.split("-")[1]) for k in tr.edge_counts)
 
 
-# --- kesin gürültülü dağılım -----------------------------------------------
+# --- exact noisy distribution ----------------------------------------------
 
 
 def test_exact_noisy_matches_sampling():
@@ -144,7 +144,7 @@ def test_exact_noisy_matches_sampling():
 
 
 def test_exact_noisy_readout_asymmetry_on_basis_state():
-    """|1⟩ hazırlanıp ölçülünce 0 okuma olasılığı bildirilen prob_meas0_prep1 kadar olmalı."""
+    """Preparing |1⟩ and measuring must read 0 with the reported prob_meas0_prep1."""
     qc = QuantumCircuit(1, 1)
     qc.x(0)
     qc.measure(0, 0)
@@ -165,11 +165,11 @@ def test_exact_noisy_rejects_mid_circuit_measurement():
         S.exact_noisy_distributions([qc], DEV, S.baseline_noise_model(DEV))
 
 
-# --- yanlış tanımlanmış aile senaryoları ------------------------------------
+# --- misspecified-family scenarios ------------------------------------------
 
 
 def test_default_scenario_unchanged_by_new_options():
-    """Yeni seçenekler varsayılan senaryoda rastgele sayı çekmez: eski veri setleri aynı kalır."""
+    """New options draw no random numbers in the default scenario: old datasets stay identical."""
     a = S.systematic_realization(DEV, S.SCENARIOS["specified"])
     assert a == S.systematic_realization(DEV)
     assert a.depolarizing == {} and all(c in {x - 1, x + 1} for x, c in a.zz)
@@ -200,7 +200,7 @@ def test_nonlocal_scenario_adds_two_hop_pairs():
     near = S.systematic_realization(DEV, S.SCENARIOS["specified"])
     far = S.systematic_realization(DEV, S.SCENARIOS["nonlocal"])
     extra = set(far.zz) - set(near.zz)
-    assert extra and all(abs(x - c) == 2 for x, c in extra)  # fake_manila doğrusal
+    assert extra and all(abs(x - c) == 2 for x, c in extra)  # fake_manila is linear
 
 
 @pytest.mark.parametrize("name", ["axis", "incoherent", "nonlocal"])

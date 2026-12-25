@@ -1,11 +1,11 @@
-"""SS-04 Devre İşleme — ayrıştırma, doğrulama, özellik çıkarımı, cihaza transpile.
+"""SS-04 Circuit processing — parsing, validation, feature extraction, transpiling to a device.
 
-Qubit sınırı sabit değildir (KD-01): devre seçilen cihaza sığmalı ve coupling-map
-üzerinde eşlenebilmelidir. Simülasyon maliyeti için devre reddedilmez, yalnızca
-``simulation_risk`` notu üretilir.
+There is no fixed qubit limit (KD-01): the circuit must fit the chosen device and be
+mappable onto its coupling map. A circuit is never rejected for simulation cost; only a
+``simulation_risk`` note is produced.
 
-Hatalar ``CircuitError`` ile ve sabit bir ``code`` ile bildirilir; mümkünse satır
-numarası da taşır (FR-02, NFR-03).
+Errors are reported as ``CircuitError`` with a fixed ``code`` and, where possible, a
+line number (FR-02, NFR-03).
 """
 from __future__ import annotations
 
@@ -18,19 +18,19 @@ from typing import Optional
 
 from qiskit import QuantumCircuit
 
-# Hata kodları — API sözleşmesinin parçası, değiştirmeyin.
+# Error codes — part of the API contract, do not change.
 PARSE_ERROR = "PARSE_ERROR"
 NO_MEASUREMENT = "NO_MEASUREMENT"
 UNKNOWN_DEVICE = "UNKNOWN_DEVICE"
 CAPACITY_EXCEEDED = "CAPACITY_EXCEEDED"
 MAPPING_ERROR = "MAPPING_ERROR"
 
-# Ölçüm, bariyer vb. kapı sayılmaz.
+# Measurements, barriers etc. are not counted as gates.
 _NON_GATE_OPS = {"measure", "barrier", "reset", "delay"}
 _CX_NAMES = {"cx", "cnot"}
 
-# Simülasyon maliyeti eşikleri (KD-01). Gürültülü simülasyon için her ek qubit
-# yoğunluk matrisi belleğini ~4 kat artırır.
+# Simulation cost thresholds (KD-01). For noisy simulation every extra qubit
+# multiplies density-matrix memory by ~4.
 SIM_RISK_LOW_MAX = 15
 SIM_RISK_MEDIUM_MAX = 25
 
@@ -38,7 +38,7 @@ DEFAULT_OPTIMIZATION_LEVEL = 1
 DEFAULT_SEED_TRANSPILER = 1234
 
 _VERSION_RE = re.compile(r"^\s*OPENQASM\s+(\d+)(?:\.(\d+))?\s*;", re.MULTILINE)
-# "line 5:0 ...", "<input>:5,0: ..." veya "4,0: ..." biçimlerindeki satır bilgisi.
+# Line information in the forms "line 5:0 ...", "<input>:5,0: ..." or "4,0: ...".
 _LINE_RES = (
     re.compile(r"line (\d+):\d+"),
     re.compile(r"(?:^|:)(\d+),\d+:"),
@@ -55,7 +55,7 @@ class CircuitError(Exception):
 
 @dataclass(frozen=True)
 class LogicalFeatures:
-    """FR-04: kullanıcının yazdığı (transpile öncesi) devrenin özellikleri."""
+    """FR-04: features of the circuit as the user wrote it (before transpiling)."""
 
     num_qubits: int
     num_clbits: int
@@ -70,7 +70,7 @@ class LogicalFeatures:
 
 @dataclass(frozen=True)
 class TranspileResult:
-    """FR-04/FR-05: cihaza uyarlanmış devre ve fiziksel qubit eşlemesi."""
+    """FR-04/FR-05: the circuit adapted to the device and its physical qubit mapping."""
 
     device_id: str
     optimization_level: int
@@ -78,16 +78,16 @@ class TranspileResult:
     depth: int
     gate_count_total: int
     two_qubit_gate_count: int
-    # initial_layout[i]: mantıksal qubit i'nin başlangıçta yerleştiği fiziksel qubit.
+    # initial_layout[i]: the physical qubit logical qubit i is initially placed on.
     initial_layout: list[int]
-    # final_layout[i]: routing (SWAP) sonrası mantıksal qubit i'nin bulunduğu fiziksel qubit.
+    # final_layout[i]: the physical qubit holding logical qubit i after routing (SWAPs).
     final_layout: list[int]
-    # Herhangi bir işlemin dokunduğu fiziksel qubitler (routing ara qubitleri dahil).
+    # Physical qubits touched by any operation (including routing intermediates).
     active_qubits: list[int]
     circuit: QuantumCircuit = field(repr=False, compare=False)
-    # measured_qubits[c]: klasik bit c'ye ölçülen fiziksel qubit (ölçülmüyorsa None).
+    # measured_qubits[c]: the physical qubit measured into classical bit c (None if unmeasured).
     measured_qubits: list[Optional[int]] = field(default_factory=list)
-    # Yönsüz kuplör ("a-b", a<b) başına iki-qubit kapı sayısı.
+    # Two-qubit gate count per undirected coupler ("a-b", a<b).
     edge_counts: dict[str, int] = field(default_factory=dict)
 
 
@@ -100,10 +100,10 @@ def _find_line(text: str) -> Optional[int]:
 
 
 def parse_qasm(qasm_text: str) -> QuantumCircuit:
-    """OpenQASM 3.0 (birincil, PR-03) veya 2.0 metnini ayrıştırır.
+    """Parse OpenQASM 3.0 (primary, PR-03) or 2.0 text.
 
-    Sürüm başlığına bakarak doğru parser seçilir; yanlış parser'ı denemek gerçek
-    hatayı alakasız bir mesajla gizlerdi.
+    The parser is chosen from the version header; trying the wrong parser would hide
+    the real error behind an unrelated message.
     """
     match = _VERSION_RE.search(qasm_text)
     if match is None:
@@ -114,8 +114,8 @@ def parse_qasm(qasm_text: str) -> QuantumCircuit:
         )
     major = int(match.group(1))
 
-    # qasm3 sözdizimi hataları ANTLR tarafından stderr'e yazılır ve istisna yalnızca
-    # "parse failed" der; satır bilgisini kaybetmemek için stderr'i yakalıyoruz.
+    # qasm3 syntax errors are written to stderr by ANTLR and the exception only says
+    # "parse failed"; we capture stderr so the line information is not lost.
     captured = io.StringIO()
     try:
         with contextlib.redirect_stderr(captured):
@@ -125,7 +125,7 @@ def parse_qasm(qasm_text: str) -> QuantumCircuit:
                 return qasm3.loads(qasm_text)
             if major == 2:
                 return QuantumCircuit.from_qasm_str(qasm_text)
-    except Exception as exc:  # noqa: BLE001 — kullanıcı girdisi, tüm parser hataları
+    except Exception as exc:  # noqa: BLE001 — user input, any parser error
         detail = captured.getvalue().strip() or str(exc)
         detail = detail.strip().strip('"')
         raise CircuitError(
@@ -135,7 +135,7 @@ def parse_qasm(qasm_text: str) -> QuantumCircuit:
 
 
 def circuit_hash(qasm_text: str) -> str:
-    """FR-01: aynı devre metni (boşluk farkları hariç) → aynı hash."""
+    """FR-01: same circuit text (ignoring whitespace differences) → same hash."""
     normalized = "\n".join(
         line.strip() for line in qasm_text.strip().splitlines() if line.strip()
     )
@@ -158,10 +158,10 @@ def _gate_arity_counts(qc: QuantumCircuit) -> tuple[int, int, int]:
 
 
 def extract_features(qc: QuantumCircuit) -> LogicalFeatures:
-    """FR-04: mantıksal devre özellikleri.
+    """FR-04: logical circuit features.
 
-    İki-qubit sayımı her talimat için ayrı yapılır; aynı adlı kapının bir örneği
-    2 qubitliyse tüm örneklerini saymak gibi bir kısayol yoktur.
+    Two-qubit gates are counted per instruction; there is no shortcut that counts every
+    instance of a gate name because one instance acts on 2 qubits.
     """
     single, two, multi = _gate_arity_counts(qc)
     ops = qc.count_ops()
@@ -192,9 +192,9 @@ def transpile_for_device(
     optimization_level: int = DEFAULT_OPTIMIZATION_LEVEL,
     seed_transpiler: int = DEFAULT_SEED_TRANSPILER,
 ) -> TranspileResult:
-    """FR-03 + FR-05: cihaza sığma ve eşleme kontrolü, ardından transpile.
+    """FR-03 + FR-05: check that the circuit fits and maps onto the device, then transpile.
 
-    Sabit seed ile aynı devre + aynı cihaz → aynı eşleme (NFR-10).
+    With a fixed seed, same circuit + same device → same mapping (NFR-10).
     """
     from qiskit import transpile
 
@@ -211,7 +211,7 @@ def transpile_for_device(
             optimization_level=optimization_level,
             seed_transpiler=seed_transpiler,
         )
-    except Exception as exc:  # noqa: BLE001 — Qiskit transpiler hataları geniş bir aile
+    except Exception as exc:  # noqa: BLE001 — Qiskit transpiler errors are a broad family
         raise CircuitError(
             MAPPING_ERROR,
             f"Devre '{backend.name}' cihazının bağlantı yapısına eşlenemedi: {exc}",
@@ -253,11 +253,11 @@ def transpile_for_device(
 
 
 def physical_ops(transpiled: QuantumCircuit) -> list[list]:
-    """Transpile edilmiş devrenin kapı listesi: ``[ad, [fiziksel qubitler], [parametreler]]``.
+    """Gate list of the transpiled circuit: ``[name, [physical qubits], [parameters]]``.
 
-    Bariyer ve gecikme atlanır; ölçümde parametre yerine klasik bit verilir
-    (``["measure", [q], [clbit]]``). Qiskit'e bağımlı olmayan ML kodu (GNN) devre
-    grafını bundan kurar.
+    Barriers and delays are skipped; a measurement carries its classical bit instead of
+    parameters (``["measure", [q], [clbit]]``). Qiskit-free ML code (the GNN) builds the
+    circuit graph from this.
     """
     ops = []
     for inst in transpiled.data:
@@ -279,7 +279,7 @@ def physical_ops(transpiled: QuantumCircuit) -> list[list]:
 
 
 def simulation_risk(num_qubits: int) -> str:
-    """Bilgilendirici maliyet notu; devre bu yüzden reddedilmez (KD-01)."""
+    """Informational cost note; the circuit is not rejected because of it (KD-01)."""
     if num_qubits <= SIM_RISK_LOW_MAX:
         return "low"
     if num_qubits <= SIM_RISK_MEDIUM_MAX:
