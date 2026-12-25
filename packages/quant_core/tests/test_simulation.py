@@ -90,7 +90,7 @@ def test_reference_model_is_cached():
     assert S.reference_noise_model(d) is S.reference_noise_model(S.sample_drift(DEV, 0))
 
 
-# --- sistematik hatalar -----------------------------------------------------
+# --- systematic errors ------------------------------------------------------
 
 
 def test_systematic_is_deterministic_and_drift_independent():
