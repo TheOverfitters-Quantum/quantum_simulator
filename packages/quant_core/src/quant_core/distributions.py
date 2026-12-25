@@ -1,10 +1,10 @@
-"""Seyrek çıktı dağılımı (NFR-07, PR-08, HLD 3.5.5).
+"""Sparse output distribution (NFR-07, PR-08, HLD 3.5.5).
 
-Yalnızca sıfırdan büyük olasılıklı bitstring'ler saklanır; 2^n'lik yoğun vektör
-yoktur, böylece 20+ qubit'te de aynı format çalışır.
+Only bitstrings with non-zero probability are stored; there is no dense 2^n vector,
+so the same format works at 20+ qubits.
 
-Bit sırası Qiskit ile aynıdır ("little-endian"): bitstring'in en sağdaki karakteri
-klasik bit 0'dır. Örn. 2 bitlik "10" → c[1]=1, c[0]=0.
+Bit order matches Qiskit ("little-endian"): the rightmost character of a bitstring
+is classical bit 0. E.g. the 2-bit "10" → c[1]=1, c[0]=0.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
 FORMAT_VERSION = "1"
-BIT_ORDER = "little-endian"  # en sağdaki karakter = klasik bit 0
+BIT_ORDER = "little-endian"  # rightmost character = classical bit 0
 NORMALIZATION_TOLERANCE = 1e-6  # FR-09 kabul kriteri
 
 
@@ -25,7 +25,7 @@ class DistributionError(ValueError):
 class Distribution:
     num_bits: int
     probs: Mapping[str, float]
-    shots: Optional[int] = None  # None: kesin (örneklenmemiş) dağılım
+    shots: Optional[int] = None  # None: exact (unsampled) distribution
     meta: Mapping[str, object] = field(default_factory=dict, compare=False)
 
     def __post_init__(self):
@@ -33,7 +33,7 @@ class Distribution:
 
     @classmethod
     def from_counts(cls, counts: Mapping[str, int], num_bits: int) -> "Distribution":
-        """Qiskit sayımlarından. Çoklu register'daki boşluklar ("01 10") kaldırılır."""
+        """From Qiskit counts. Spaces between multiple registers ("01 10") are removed."""
         merged: dict[str, int] = {}
         for key, value in counts.items():
             bits = key.replace(" ", "")
@@ -48,8 +48,8 @@ class Distribution:
     def from_probabilities(
         cls, probs: Mapping[str, float], num_bits: int, cutoff: float = 1e-12
     ) -> "Distribution":
-        """Kesin olasılıklardan; ``cutoff`` altındaki sayısal artıklar atılır ve
-        kalan değerler yeniden normalize edilir."""
+        """From exact probabilities; numerical residue below ``cutoff`` is dropped and
+        the remaining values are renormalised."""
         kept = {k: float(v) for k, v in probs.items() if v > cutoff}
         total = sum(kept.values())
         if total <= 0:
@@ -65,7 +65,7 @@ class Distribution:
             "bit_order": BIT_ORDER,
             "num_bits": self.num_bits,
             "shots": self.shots,
-            # Sıralı ve yuvarlanmış: aynı dağılım → aynı JSON (checksum kararlılığı).
+            # Sorted and rounded: same distribution → same JSON (stable checksum).
             "probs": {k: round(v, 12) for k, v in sorted(self.probs.items())},
         }
 
@@ -82,7 +82,7 @@ class Distribution:
 
 
 def validate(probs: Mapping[str, float], num_bits: int) -> None:
-    """Negatif değer yok, bitstring uzunlukları doğru, toplam 1 ± 1e-6 (FR-09, HLD 3.5.4)."""
+    """No negative values, correct bitstring lengths, sum 1 ± 1e-6 (FR-09, HLD 3.5.4)."""
     if num_bits < 0:
         raise DistributionError("num_bits negatif olamaz.")
     for key, value in probs.items():

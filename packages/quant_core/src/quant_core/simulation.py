@@ -1,29 +1,29 @@
-"""SS-06 İdeal, baseline ve sentetik referans simülasyonu (FR-07, FR-08, KD-04).
+"""SS-06 Ideal, baseline and synthetic reference simulation (FR-07, FR-08, KD-04).
 
-Üç çıktı aynı devre için:
+Three outputs for the same circuit:
 
-| | Gürültü modeli | Anlamı |
+| | Noise model | Meaning |
 |---|---|---|
-| **ideal** | yok (statevector, kesin olasılık) | gürültüsüz beklenen sonuç |
-| **baseline** | ``NoiseModel.from_backend`` — cihazın *bildirdiği* kalibrasyon | belgelerdeki Qiskit Aer baseline |
-| **referans** | bildirilen kalibrasyonun gizli, rastgele *kaydırılmış* hâli + asimetrik readout | ML'in tahmin etmeye çalıştığı "gerçek cihaz" |
+| **ideal** | none (statevector, exact probabilities) | noiseless expected result |
+| **baseline** | ``NoiseModel.from_backend`` — the device's *reported* calibration | the Qiskit Aer baseline in the docs |
+| **reference** | a hidden, randomly *shifted* copy of the reported calibration + asymmetric readout | the "real device" ML tries to predict |
 
-Referans ile baseline arasındaki farkın üç kaynağı vardır (hepsi fizik yazmadan,
-yalnızca Qiskit parametreleri ve standart kapılarla üretilir):
+The difference between reference and baseline has three sources (all produced
+without writing physics, using only Qiskit parameters and standard gates):
 
-1. **Kalibrasyon sapması (drift):** bazı qubitlerde readout, bazı kapılarda hata ve
-   bazı qubitlerde T1/T2 değerleri bildirilenden farklıdır. Hangileri ve ne kadar,
-   seed'li rastgele örneklenir ve ``DriftRealization`` olarak kaydedilir.
-2. **Asimetrik readout:** baseline readout hatasını simetrik kabul eder; gerçek
-   cihazlarda 1→0 hatası genelde 0→1'den büyüktür. Fake backend'ler bu iki olasılığı
-   ayrı ayrı taşır (prob_meas0_prep1 / prob_meas1_prep0); referans bunları kullanır.
-3. **Sistematik hatalar** (``SystematicSpec``): her cihazda *kalıcı*, devre yapısına
-   bağlı koherent hatalar — CX aşırı dönmesi ve komşu qubitlere ZZ crosstalk.
-   Büyüklükleri bildirilen kalibrasyondan (CX hatası, qubit frekansları) ve cihaza
-   özgü gizli bir çarpandan gelir. Baseline bunları içermez; ML'in öğrenebileceği
-   asıl sinyal budur.
+1. **Calibration drift:** readout on some qubits, error on some gates and T1/T2 on
+   some qubits differ from the reported values. Which ones and by how much is sampled
+   at random from a seed and recorded as a ``DriftRealization``.
+2. **Asymmetric readout:** the baseline treats readout error as symmetric; on real
+   devices the 1→0 error is usually larger than 0→1. Fake backends carry the two
+   probabilities separately (prob_meas0_prep1 / prob_meas1_prep0); the reference uses them.
+3. **Systematic errors** (``SystematicSpec``): coherent errors that are *persistent* on
+   each device and depend on circuit structure — CX over-rotation and ZZ crosstalk to
+   neighbouring qubits. Their size comes from the reported calibration (CX error, qubit
+   frequencies) and a hidden device-specific factor. The baseline does not include them;
+   they are the main signal ML can learn.
 
-ML modeli yalnızca bildirilen kalibrasyonu ve devreyi görür, drift'i görmez.
+The ML model sees only the reported calibration and the circuit, never the drift.
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ DEFAULT_SHOTS = 4096
 
 
 def derive_seed(*parts) -> int:
-    """Parçalardan kararlı 31-bit seed (NFR-10: aynı girdi → aynı seed)."""
+    """Stable 31-bit seed from parts (NFR-10: same input → same seed)."""
     digest = hashlib.sha256(":".join(map(str, parts)).encode()).digest()
     return int.from_bytes(digest[:4], "big") & 0x7FFFFFFF
 
@@ -53,7 +53,7 @@ def derive_seed(*parts) -> int:
 
 
 def _final_measurements(qc: QuantumCircuit) -> Optional[dict[int, int]]:
-    """Tüm ölçümler devrenin sonundaysa {clbit: qubit}; değilse None."""
+    """{clbit: qubit} if every measurement is at the end of the circuit, otherwise None."""
     mapping: dict[int, int] = {}
     measured_qubits: set[int] = set()
     for instruction in qc.data:
@@ -63,15 +63,16 @@ def _final_measurements(qc: QuantumCircuit) -> Optional[dict[int, int]]:
             mapping[qc.find_bit(instruction.clbits[0]).index] = qubits[0]
             measured_qubits.add(qubits[0])
         elif name != "barrier" and measured_qubits.intersection(qubits):
-            return None  # ölçülmüş qubit üzerinde sonradan işlem var
+            return None  # an operation follows on a measured qubit
     return mapping
 
 
 def ideal_distribution(qc: QuantumCircuit, fallback_shots: int = 100_000, seed: int = 0) -> Distribution:
-    """FR-07: gürültüsüz çıktı dağılımı.
+    """FR-07: noiseless output distribution.
 
-    Ölçümler devre sonundaysa kesin olasılıklar (statevector) döner. Ara ölçüm
-    varsa gürültüsüz Aer örneklemesine düşülür (``shots`` alanı dolu olur).
+    If measurements are at the end of the circuit, exact probabilities (statevector) are
+    returned. With mid-circuit measurements it falls back to noiseless Aer sampling (the
+    ``shots`` field is set).
     """
     mapping = _final_measurements(qc)
     if mapping is None:
@@ -89,7 +90,7 @@ def ideal_distribution(qc: QuantumCircuit, fallback_shots: int = 100_000, seed: 
     marginal = state.probabilities_dict(qargs=[mapping[c] for c in clbits])
     probs: dict[str, float] = {}
     for key, value in marginal.items():
-        bits = ["0"] * qc.num_clbits  # ölçülmeyen klasik bitler 0 kalır
+        bits = ["0"] * qc.num_clbits  # unmeasured classical bits stay 0
         for pos, clbit in enumerate(clbits):
             bits[qc.num_clbits - 1 - clbit] = key[len(key) - 1 - pos]
         bitstring = "".join(bits)
@@ -97,12 +98,12 @@ def ideal_distribution(qc: QuantumCircuit, fallback_shots: int = 100_000, seed: 
     return Distribution.from_probabilities(probs, qc.num_clbits)
 
 
-# --- gürültü modelleri ------------------------------------------------------
+# --- noise models -----------------------------------------------------------
 
 
 @lru_cache(maxsize=None)
 def baseline_noise_model(device_id: str):
-    """FR-08: cihazın bildirdiği kalibrasyondan Qiskit Aer gürültü modeli."""
+    """FR-08: Qiskit Aer noise model from the device's reported calibration."""
     from qiskit_aer.noise import NoiseModel
 
     return NoiseModel.from_backend(get_backend(device_id))
@@ -110,10 +111,10 @@ def baseline_noise_model(device_id: str):
 
 @dataclass(frozen=True)
 class DriftSpec:
-    """Sentetik referansın ne kadar "yanıltıcı" kalibrasyona sahip olacağı (KD-04).
+    """How "misleading" the synthetic reference's calibration is (KD-04).
 
-    Her ``*_fraction`` etkilenen qubit/kuplör oranı, ``*_range`` çarpan aralığıdır.
-    Çarpanlar log-uniform örneklenir (×0.5 ile ×2 eşit olasılıklı).
+    Each ``*_fraction`` is the share of affected qubits/couplers and each ``*_range`` is
+    the factor range. Factors are sampled log-uniformly (×0.5 and ×2 equally likely).
     """
 
     readout_fraction: float = 0.3
@@ -123,20 +124,20 @@ class DriftSpec:
     gate_2q_fraction: float = 0.3
     gate_2q_range: tuple[float, float] = (0.7, 3.0)
     coherence_fraction: float = 0.3
-    coherence_range: tuple[float, float] = (0.5, 1.0)  # T1/T2 yalnızca kısalır
+    coherence_range: tuple[float, float] = (0.5, 1.0)  # T1/T2 only get shorter
     asymmetric_readout: bool = True
 
 
 @dataclass(frozen=True)
 class DriftRealization:
-    """Bir cihaz için örneklenmiş gizli sapma. ML girdisi değildir; analiz için saklanır."""
+    """Hidden drift sampled for one device. Not an ML input; kept for analysis."""
 
     device_id: str
     seed: int
     spec: DriftSpec
     readout: dict[int, float] = field(default_factory=dict)
     gate_1q: dict[int, float] = field(default_factory=dict)
-    gate_2q: dict[tuple[int, int], float] = field(default_factory=dict)  # yönsüz kuplör
+    gate_2q: dict[tuple[int, int], float] = field(default_factory=dict)  # undirected coupler
     coherence: dict[int, float] = field(default_factory=dict)
 
     @property
@@ -183,7 +184,7 @@ _MAX_READOUT_ERROR = 0.5
 
 
 def drifted_backend(drift: DriftRealization):
-    """Bildirilen kalibrasyonun sapmış kopyası. Orijinal backend değişmez."""
+    """Drifted copy of the reported calibration. The original backend is unchanged."""
     from qiskit.providers import QubitProperties
     from qiskit.transpiler import InstructionProperties
 
@@ -219,7 +220,7 @@ def drifted_backend(drift: DriftRealization):
             t1 = qp.t1 * factor
             t2 = min(qp.t2 * factor, 2 * t1) if qp.t2 is not None else None
             updated.append(QubitProperties(t1=t1, t2=t2, frequency=qp.frequency))
-        target.qubit_properties = updated  # liste bütün olarak atanmalı
+        target.qubit_properties = updated  # the list must be assigned as a whole
     return backend
 
 
@@ -229,7 +230,7 @@ def _reference_noise_model_cached(device_id: str, seed: int, spec: DriftSpec):
 
 
 def reference_noise_model(drift: DriftRealization):
-    """Sentetik referans cihazın gürültü modeli (KD-04)."""
+    """Noise model of the synthetic reference device (KD-04)."""
     return _reference_noise_model_cached(drift.device_id, drift.seed, drift.spec)
 
 
@@ -246,9 +247,9 @@ def _build_reference_noise_model(drift: DriftRealization):
     for q in snap.qubits:
         factor = drift.readout.get(q.qubit, 1.0)
         if q.prob_meas1_prep0 is not None and q.prob_meas0_prep1 is not None:
-            p01 = min(_MAX_READOUT_ERROR, q.prob_meas1_prep0 * factor)  # 0 hazırlandı, 1 okundu
-            p10 = min(_MAX_READOUT_ERROR, q.prob_meas0_prep1 * factor)  # 1 hazırlandı, 0 okundu
-        else:  # asimetrik değer yoksa (sapmış) simetrik değere düş
+            p01 = min(_MAX_READOUT_ERROR, q.prob_meas1_prep0 * factor)  # prepared 0, read 1
+            p10 = min(_MAX_READOUT_ERROR, q.prob_meas0_prep1 * factor)  # prepared 1, read 0
+        else:  # without asymmetric values, fall back to the (drifted) symmetric one
             props = measure.get((q.qubit,)) if measure else None
             if props is None or props.error is None:
                 continue
@@ -259,34 +260,34 @@ def _build_reference_noise_model(drift: DriftRealization):
     return noise
 
 
-# --- sistematik (kalıcı, koherent) hatalar ---------------------------------
+# --- systematic (persistent, coherent) errors ------------------------------
 
 _TWO_Q = {"cx", "ecr", "cz"}
 
 
 @dataclass(frozen=True)
 class SystematicSpec:
-    """Cihaz başına kalıcı koherent hatalar (KD-04, 3. kaynak).
+    """Persistent coherent errors per device (KD-04, source 3).
 
-    * CX aşırı dönmesi: her iki-qubit kapıdan sonra ``RZX(θ)``,
-      ``θ = min(overrotation_max, cx_overrotation · √(bildirilen hata) · gizli_çarpan)``.
-    * ZZ crosstalk: iki-qubit kapı sırasında kapı qubiti x'in komşusu c için
-      ``RZZ(φ)`` (c devrede değilse, |0⟩ olduğundan ``RZ(φ)`` x üzerinde),
-      ``φ = zz_strength / max(|f_x − f_c|, zz_min_detuning_ghz) · gizli_çarpan``.
+    * CX over-rotation: ``RZX(θ)`` after every two-qubit gate,
+      ``θ = min(overrotation_max, cx_overrotation · √(reported error) · hidden_factor)``.
+    * ZZ crosstalk: during a two-qubit gate, for neighbour c of gate qubit x,
+      ``RZZ(φ)`` (if c is not in the circuit it is |0⟩, so ``RZ(φ)`` on x),
+      ``φ = zz_strength / max(|f_x − f_c|, zz_min_detuning_ghz) · hidden_factor``.
 
-    Gizli çarpanlar log-normal (``persistent_sigma``) ve yalnızca cihaza bağlıdır:
-    aynı cihazın bütün drift'lerinde aynıdır.
+    Hidden factors are log-normal (``persistent_sigma``) and depend only on the device:
+    they are the same in every drift of that device.
 
-    Yanlış tanımlanmış aile testleri (KD-05) için yasa değiştirilebilir:
+    For misspecified-family tests (KD-05) the law can be changed:
 
-    * ``coherent_gate``: ``"rzx"`` (varsayılan), ``"rx_target"`` (hedef qubitte
+    * ``coherent_gate``: ``"rzx"`` (default), ``"rx_target"`` (on the target qubit
       ``RX(θ)``) ya da ``"none"``.
-    * ``incoherent_depol``: > 0 ise her iki-qubit kapıdan sonra iki-qubit
-      depolarizasyon, ``p = min(depol_max, incoherent_depol · hata · gizli_çarpan)``.
-    * ``zz_hops``: 2 ise crosstalk iki adım ötedeki qubitlere de uzanır
-      (``zz_hop2_factor`` ile zayıflatılmış).
+    * ``incoherent_depol``: if > 0, two-qubit depolarisation after every two-qubit
+      gate, ``p = min(depol_max, incoherent_depol · error · hidden_factor)``.
+    * ``zz_hops``: if 2, crosstalk also reaches qubits two hops away
+      (attenuated by ``zz_hop2_factor``).
 
-    Hazır senaryolar: ``SCENARIOS``.
+    Ready-made scenarios: ``SCENARIOS``.
     """
 
     enabled: bool = True
@@ -307,9 +308,9 @@ class SystematicSpec:
 class SystematicRealization:
     device_id: str
     spec: SystematicSpec
-    overrotation: dict[tuple[int, int], float] = field(default_factory=dict)  # yönsüz kuplör → θ
-    zz: dict[tuple[int, int], float] = field(default_factory=dict)  # (kapı qubiti, komşu) → φ
-    depolarizing: dict[tuple[int, int], float] = field(default_factory=dict)  # yönsüz kuplör → p
+    overrotation: dict[tuple[int, int], float] = field(default_factory=dict)  # undirected coupler → θ
+    zz: dict[tuple[int, int], float] = field(default_factory=dict)  # (gate qubit, neighbour) → φ
+    depolarizing: dict[tuple[int, int], float] = field(default_factory=dict)  # undirected coupler → p
 
     def to_dict(self) -> dict:
         return {
@@ -354,8 +355,8 @@ def systematic_realization(device_id: str, spec: SystematicSpec = SystematicSpec
             detuning = max(abs(freq[x] - freq[c]), spec.zz_min_detuning_ghz)
             zz[(x, c)] = min(spec.zz_max, spec.zz_strength / detuning * hidden)
 
-    # Ek yasalar: varsayılan senaryoda rastgele sayı çekilmez, böylece eski veri
-    # setleri bayt bayt aynı kalır.
+    # Extra laws: the default scenario draws no random numbers, so old datasets
+    # stay byte-for-byte identical.
     if spec.zz_hops >= 2:
         for x in sorted(neighbours):
             second = sorted({c for n in neighbours[x] for c in neighbours[n]} - neighbours[x] - {x})
@@ -377,23 +378,23 @@ def systematic_realization(device_id: str, spec: SystematicSpec = SystematicSpec
 
 
 SCENARIOS: dict[str, SystematicSpec] = {
-    # Öğrenilmiş gürültü modelinin varsaydığı aileyle aynı (iyi tanımlanmış).
+    # Same family the learned noise model assumes (well specified).
     "specified": SystematicSpec(),
-    # Koherent hata farklı eksende: RZX yerine hedef qubitte RX.
+    # Coherent error on a different axis: RX on the target qubit instead of RZX.
     "axis": SystematicSpec(coherent_gate="rx_target"),
-    # Koherent hata yok; yerine CX sonrası ek depolarizasyon (hatayla orantılı).
+    # No coherent error; extra depolarisation after CX instead (proportional to the error).
     "incoherent": SystematicSpec(coherent_gate="none", incoherent_depol=3.0),
-    # RZX + ZZ crosstalk iki adım ötedeki qubitlere de uzanıyor.
+    # RZX + ZZ crosstalk that also reaches qubits two hops away.
     "nonlocal": SystematicSpec(zz_hops=2),
 }
 
 
 def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -> QuantumCircuit:
-    """Transpile edilmiş devreye kalıcı koherent hata kapılarını ekler.
+    """Add the persistent coherent error gates to a transpiled circuit.
 
-    Eklenen kapılar (rzx, rzz, rz) gürültü modelinde tanımlı olmadığından Aer onları
-    gürültüsüz, saf hata olarak uygular. Yalnızca devrenin zaten kullandığı
-    qubitlere dokunulur; böylece Aer'in simüle ettiği qubit sayısı artmaz.
+    The added gates (rzx, rzz, rz) are not defined in the noise model, so Aer applies
+    them noiselessly, as pure error. Only qubits the circuit already uses are touched,
+    so the number of qubits Aer simulates does not grow.
     """
     if not real.overrotation and not real.zz and not real.depolarizing:
         return transpiled
@@ -440,7 +441,7 @@ def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -
     return out
 
 
-# --- gürültülü çalıştırma ---------------------------------------------------
+# --- noisy execution --------------------------------------------------------
 
 
 # Above this many active qubits the density matrix (16·4^n bytes: 256 MB at 12, 64 GB
@@ -470,10 +471,10 @@ def aer_method(active_qubits: int) -> str:
 def run_noisy(
     transpiled: QuantumCircuit, noise_model, num_clbits: int, shots: int = DEFAULT_SHOTS, seed: int = 0
 ) -> Distribution:
-    """Cihaza transpile edilmiş devreyi gürültü modeliyle örnekler.
+    """Sample a device-transpiled circuit with a noise model.
 
-    Aer, devrede kullanılmayan qubitleri simülasyondan çıkarır; 127 qubitlik bir
-    cihazda 5 qubitlik devre 5 qubit olarak simüle edilir. Up to
+    Aer drops qubits the circuit does not use, so a 5-qubit circuit on a 127-qubit
+    device is simulated as 5 qubits. Up to
     ``DENSITY_MATRIX_MAX_QUBITS`` active qubits Aer chooses the method itself (as
     when the datasets were made); above that it samples state-vector trajectories.
     """
@@ -496,11 +497,11 @@ def run_noisy(
     return Distribution.from_counts(counts, num_clbits)
 
 
-# --- kesin (örneklemesiz) gürültülü dağılım ---------------------------------
+# --- exact (sampling-free) noisy distribution ------------------------------
 
 
 def no_drift_spec(spec: DriftSpec = DriftSpec()) -> DriftSpec:
-    """Yalnızca bildirilen kalibrasyon + (varsa) asimetrik readout; sapma yok."""
+    """Reported calibration only + asymmetric readout (if any); no drift."""
     return DriftSpec(
         readout_fraction=0.0, gate_1q_fraction=0.0, gate_2q_fraction=0.0, coherence_fraction=0.0,
         asymmetric_readout=spec.asymmetric_readout,
@@ -522,19 +523,19 @@ def _readout_matrices(device_id: str, qubits: list[int], asymmetric: bool) -> li
         else:
             p01 = p10 = c.readout_error or 0.0
         p01, p10 = min(p01, _MAX_READOUT_ERROR), min(p10, _MAX_READOUT_ERROR)
-        mats.append(np.array([[1 - p01, p10], [p01, 1 - p10]]))  # sütun: gerçek, satır: okunan
+        mats.append(np.array([[1 - p01, p10], [p01, 1 - p10]]))  # column: true, row: read
     return mats
 
 
 def exact_noisy_distributions(
     circuits: list[QuantumCircuit], device_id: str, noise_model, asymmetric_readout: bool = True
 ) -> list[Distribution]:
-    """Transpile edilmiş devrelerin gürültülü çıktı dağılımı, shot gürültüsü olmadan.
+    """Noisy output distribution of transpiled circuits, without shot noise.
 
-    Aer density-matrix yöntemiyle ölçümden hemen önceki kesin olasılıklar alınır,
-    readout hatası bildirilen kalibrasyondan analitik olarak uygulanır. Sonuç
-    parametrelere göre pürüzsüzdür; bu yüzden öğrenilmiş gürültü modelinin
-    optimizasyonunda kullanılır. Ölçümlerin devre sonunda olması gerekir.
+    Exact probabilities just before measurement come from Aer's density-matrix method,
+    and readout error is applied analytically from the reported calibration. The result
+    is smooth in the parameters, which is why the learned noise model is optimised with
+    it. Measurements must be at the end of the circuit.
     """
     import numpy as np
     from qiskit_aer import AerSimulator

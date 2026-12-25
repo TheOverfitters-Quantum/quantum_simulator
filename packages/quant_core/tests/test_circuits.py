@@ -32,7 +32,7 @@ def _ghz(n: int) -> QuantumCircuit:
     return qc
 
 
-# --- ayrıştırma -------------------------------------------------------------
+# --- parsing ----------------------------------------------------------------
 
 
 @pytest.mark.parametrize("text", [BELL_QASM3, BELL_QASM2])
@@ -56,11 +56,11 @@ def test_parse_missing_header():
 @pytest.mark.parametrize(
     "text, line",
     [
-        # qasm3 sözdizimi hatası: eksik noktalı virgül (FR-02 kabul kriteri)
+        # qasm3 syntax error: missing semicolon (FR-02 acceptance criterion)
         ('OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[2] q;\nh q[0]\nbit[2] c;\n', 5),
-        # qasm3 anlam hatası: tanımsız kapı
+        # qasm3 semantic error: undefined gate
         ('OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[2] q;\nfoo q[0];\n', 4),
-        # qasm2 sözdizimi hatası
+        # qasm2 syntax error
         ('OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\nh q[0]\ncx q[0],q[1];\n', 5),
     ],
 )
@@ -96,7 +96,7 @@ def test_hash_differs_for_different_circuits():
     assert C.circuit_hash(BELL_QASM3) != C.circuit_hash(BELL_QASM2)
 
 
-# --- özellik çıkarımı -------------------------------------------------------
+# --- feature extraction -----------------------------------------------------
 
 
 def test_features_ghz():
@@ -106,14 +106,14 @@ def test_features_ghz():
     assert f.two_qubit_gate_count == 3
     assert f.cx_count == 3
     assert f.measurement_count == 4
-    assert f.gate_count_total == 4  # ölçümler kapı sayılmaz
+    assert f.gate_count_total == 4  # measurements are not counted as gates
     assert f.depth == _ghz(4).depth()
 
 
 def test_two_qubit_count_regression():
-    """Eski kod: aynı adlı kapının bir örneği 2 qubitliyse tüm örneklerini sayıyordu.
+    """Old code counted every instance of a gate name if one instance acted on 2 qubits.
 
-    Burada 'unitary' adlı bir 1-qubit ve bir 2-qubit kapı var; doğru sayı 1'dir.
+    Here there is a 1-qubit and a 2-qubit gate both named 'unitary'; the right count is 1.
     """
     import numpy as np
 
@@ -136,7 +136,7 @@ def test_multi_qubit_gates():
     assert f.two_qubit_gate_count == 0
 
 
-# --- transpile ve eşleme ----------------------------------------------------
+# --- transpile and mapping --------------------------------------------------
 
 
 def test_transpile_reports_mapping():
@@ -147,7 +147,7 @@ def test_transpile_reports_mapping():
     assert len(set(result.initial_layout)) == 4
     assert set(result.initial_layout) <= set(range(backend.num_qubits))
     assert set(result.final_layout) <= set(result.active_qubits)
-    # fake_manila doğrusal; 0'dan 3 qubite CX için SWAP gerekir → en az 3 iki-qubit kapı
+    # fake_manila is linear; CX from qubit 0 to 3 needs SWAPs → at least 3 two-qubit gates
     assert result.two_qubit_gate_count >= 3
 
 
@@ -163,7 +163,7 @@ def test_capacity_exceeded_depends_on_device():
     with pytest.raises(C.CircuitError) as err:
         C.transpile_for_device(six, get_backend("fake_manila"))
     assert err.value.code == C.CAPACITY_EXCEEDED
-    # Aynı devre 27-qubit cihaza sığar (KD-01: sabit 5-qubit sınırı yok).
+    # The same circuit fits a 27-qubit device (KD-01: no fixed 5-qubit limit).
     C.transpile_for_device(six, get_backend("fake_kolkata"))
 
 

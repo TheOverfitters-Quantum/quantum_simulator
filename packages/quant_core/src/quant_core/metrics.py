@@ -1,17 +1,17 @@
-"""SS-09 karşılaştırma metrikleri (FR-11).
+"""SS-09 comparison metrics (FR-11).
 
-Tüm metrikler seyrek dağılımlar üzerinde, iki dağılımın destek kümelerinin
-birleşimi üzerinden hesaplanır (yoğun 2^n vektör kurulmaz).
+All metrics work on sparse distributions, over the union of the two distributions'
+supports (no dense 2^n vector is built).
 
-| Metrik | Aralık | Aynı dağılım | Ayrık dağılım |
+| Metric | Range | Identical distributions | Disjoint distributions |
 |---|---|---|---|
 | TVD | [0, 1] | 0 | 1 |
 | JSD (log2) | [0, 1] | 0 | 1 |
 | Weighted Jaccard | [0, 1] | 1 | 0 |
 | MAE | [0, 1] | 0 | — |
 
-MAE, destek birleşimindeki bitstring'ler üzerinden ortalamadır; bu yüzden destek
-büyüdükçe küçülür. Karşılaştırmalarda TVD/JSD birincil metriktir, MAE ek bilgidir.
+MAE is averaged over the bitstrings in the support union, so it shrinks as the support
+grows. TVD/JSD are the primary comparison metrics; MAE is supplementary.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def tvd(p: Distribution, q: Distribution) -> float:
 
 
 def jsd(p: Distribution, q: Distribution) -> float:
-    """Jensen-Shannon Divergence, log tabanı 2 (sonuç [0, 1])."""
+    """Jensen-Shannon divergence, log base 2 (result in [0, 1])."""
 
     def _kl_to_mid(a: float, m: float) -> float:
         return a * math.log2(a / m) if a > 0 else 0.0
@@ -46,7 +46,7 @@ def jsd(p: Distribution, q: Distribution) -> float:
 
 
 def mae(p: Distribution, q: Distribution) -> float:
-    """Destek birleşimi üzerinde ortalama mutlak fark."""
+    """Mean absolute difference over the support union."""
     keys = _support(p, q)
     return sum(abs(p.get(k) - q.get(k)) for k in keys) / len(keys)
 

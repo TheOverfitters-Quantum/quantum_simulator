@@ -1,21 +1,21 @@
-"""SS-08 Benchmark devre havuzu (FR-14).
+"""SS-08 Benchmark circuit pool (FR-14).
 
-Aileler (Spesifikasyon FR-8'deki gruplar):
+Families (the groups in Specification FR-8):
 
-| Aile | Grup | İdeal çıktı | Neden faydalı |
+| Family | Group | Ideal output | Why it is useful |
 |---|---|---|---|
-| basis | kalibrasyon / tek-qubit | tek bitstring | saf readout hatası |
-| superposition | kalibrasyon / tek-qubit | düzgün | tek-qubit kapı + readout |
-| bell, ghz | dolaşıklık | 0…0 ve 1…1 | iki-qubit hata birikimi |
-| clifford | rastgele Clifford | değişken | çeşitlilik |
-| mirror | rastgele, U·U⁻¹ | 0…0 | derinlik ↔ hata ilişkisi, ideal sonuç belli |
-| hea | düşük derinlikli parametrik | değişken | VQE benzeri devreler |
-| bv | küçük algoritma (Bernstein–Vazirani) | gizli dizi | algoritmik yapı |
-| grover | küçük algoritma | işaretli durum ağırlıklı | çok kontrollü kapılar |
+| basis | calibration / single-qubit | single bitstring | pure readout error |
+| superposition | calibration / single-qubit | uniform | single-qubit gate + readout |
+| bell, ghz | entanglement | 0…0 and 1…1 | two-qubit error accumulation |
+| clifford | random Clifford | varies | diversity |
+| mirror | random, U·U⁻¹ | 0…0 | depth ↔ error relation, known ideal result |
+| hea | low-depth parametric | varies | VQE-like circuits |
+| bv | small algorithm (Bernstein–Vazirani) | hidden string | algorithmic structure |
+| grover | small algorithm | weighted to the marked state | multi-controlled gates |
 
-Üretim deterministiktir: aynı (aile, n, örnek, seed) → aynı devre ve aynı QASM.
-Devreler standart kapılara indirgenip OpenQASM 3'e yazılır (PR-03); böylece havuz
-sürümlenebilir metin dosyası olarak saklanabilir.
+Generation is deterministic: same (family, n, instance, seed) → same circuit and same QASM.
+Circuits are reduced to standard gates and written as OpenQASM 3 (PR-03), so the pool
+can be stored as versionable text files.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from typing import Callable
 
 from qiskit import QuantumCircuit, qasm3, transpile
 
-# stdgates.inc içinde olan kapılar; QASM 3 dışa aktarımı yalnız bunları kullanır.
+# Gates defined in stdgates.inc; the QASM 3 export uses only these.
 _STD_BASIS = ["id", "x", "y", "z", "h", "s", "sdg", "t", "tdg", "sx", "rx", "ry", "rz", "cx", "cz", "swap", "ccx"]
 
 
@@ -108,7 +108,7 @@ def _mirror(n: int, rng: random.Random) -> tuple[QuantumCircuit, dict]:
         _random_layer(half, rng)
     qc = QuantumCircuit(n, n)
     qc.compose(half, inplace=True)
-    qc.barrier()  # transpiler'ın U·U⁻¹'i birbirini götürür diye silmesini engeller
+    qc.barrier()  # keeps the transpiler from cancelling U·U⁻¹ away
     qc.compose(half.inverse(), inplace=True)
     return _measure_all(qc), {"layers": layers}
 
@@ -128,7 +128,7 @@ def _hea(n: int, rng: random.Random) -> tuple[QuantumCircuit, dict]:
 
 
 def _bv(n: int, rng: random.Random) -> tuple[QuantumCircuit, dict]:
-    """n qubit: n−1 veri qubiti + 1 yardımcı. Ölçüm yalnız veri qubitlerinde."""
+    """n qubits: n−1 data qubits + 1 ancilla. Only the data qubits are measured."""
     data = n - 1
     secret = [rng.randint(0, 1) for _ in range(data)]
     if not any(secret):
@@ -145,7 +145,7 @@ def _bv(n: int, rng: random.Random) -> tuple[QuantumCircuit, dict]:
 
 
 def _grover(n: int, rng: random.Random) -> tuple[QuantumCircuit, dict]:
-    """2 veya 3 qubit, tek işaretli durum, tek iterasyon."""
+    """2 or 3 qubits, one marked state, one iteration."""
     marked = [rng.randint(0, 1) for _ in range(n)]
     qc = QuantumCircuit(n, n)
     qc.h(range(n))
@@ -179,8 +179,8 @@ class Family:
     name: str
     builder: Callable[[int, random.Random], tuple[QuantumCircuit, dict]]
     min_qubits: int
-    max_qubits: int | None = None  # None: sınırsız
-    deterministic: bool = False  # True: n başına tek örnek yeter
+    max_qubits: int | None = None  # None: unlimited
+    deterministic: bool = False  # True: one instance per n is enough
 
 
 FAMILIES: dict[str, Family] = {
@@ -230,7 +230,7 @@ def generate_suite(
     families: list[str] | None = None,
     min_qubits: int = 1,
 ) -> list[BenchmarkCircuit]:
-    """Her aile × her qubit sayısı için ``instances`` örnek (deterministik ailelerde 1)."""
+    """``instances`` circuits for each family × qubit count (1 for deterministic families)."""
     suite = []
     for name in families or list(FAMILIES):
         fam = FAMILIES[name]

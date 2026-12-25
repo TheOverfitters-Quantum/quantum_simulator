@@ -1,13 +1,13 @@
-"""SS-05 Kalibrasyon — fake backend kaynağı (KD-02).
+"""SS-05 Calibration — fake backend source (KD-02).
 
-Qiskit'in fake provider'ındaki cihazlar, emekli IBM cihazlarının gerçek kalibrasyon
-kayıtlarını taşır. Bu modül onları qubit ve kuplör bazında, kaynağı ve kalibrasyon
-tarihi açıkça belirtilmiş bir snapshot'a dönüştürür.
+The devices in Qiskit's fake provider carry real calibration records of retired IBM
+devices. This module turns them into a per-qubit and per-coupler snapshot whose source
+and calibration date are stated explicitly.
 
-İlkeler:
-- Eksik alan uydurulmaz, ``None`` kalır (PKE-Plan K-02, Analiz A-02).
-- ``calibrated_at`` backend'in kendi kalibrasyon tarihidir, verinin okunduğu an değil.
-- Ortalamalar (``summary``) yalnızca gösterim içindir; ML qubit bazlı veriyi kullanır.
+Principles:
+- A missing field is never made up; it stays ``None`` (PKE-Plan K-02, Analysis A-02).
+- ``calibrated_at`` is the backend's own calibration date, not when the data was read.
+- Averages (``summary``) are for display only; ML uses the per-qubit data.
 """
 from __future__ import annotations
 
@@ -21,15 +21,15 @@ from typing import Any, Optional
 
 SOURCE_FAKE_BACKEND = "open-source-fake-backend"
 
-# Kalibrasyon hatası taşımayan veya fiziksel kapı olmayan işlemler.
+# Operations that carry no calibration error or are not physical gates.
 _NON_GATE_OPS = {"measure", "reset", "delay", "barrier"}
-# Sanal (yazılımda uygulanan) veya kimlik kapıları: hata oranları 0 ya da başka bir
-# kapının kopyası olduğundan ortalamaları çarpıtır.
+# Virtual (applied in software) or identity gates: their error rates are 0 or copies
+# of another gate's, so they would skew the averages.
 _VIRTUAL_OPS = {"rz", "id"}
 
 
 class UnknownDeviceError(LookupError):
-    """İstenen cihaz kimliği fake provider'da yok."""
+    """The requested device id is not in the fake provider."""
 
     def __init__(self, device_id: str):
         super().__init__(device_id)
@@ -69,14 +69,14 @@ class CalibrationSnapshot:
 
     @property
     def checksum(self) -> str:
-        """İçerik özeti: aynı kalibrasyon → aynı checksum (HLD 3.7.4 tekrar kaydı engeli)."""
+        """Content digest: same calibration → same checksum (HLD 3.7.4 duplicate-record guard)."""
         payload = asdict(self)
         payload["calibrated_at"] = self.calibrated_at.isoformat() if self.calibrated_at else None
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def summary(self) -> dict[str, Any]:
-        """Gösterim için cihaz özeti. Değer yoksa ``None`` döner, sıfır değil."""
+        """Device summary for display. A missing value is returned as ``None``, not zero."""
 
         def _avg(values: list[float]) -> Optional[float]:
             return fmean(values) if values else None
@@ -124,7 +124,7 @@ def get_backend(device_id: str):
 
 
 def list_devices() -> list[dict[str, Any]]:
-    """Kullanılabilir cihazlar, qubit sayısına göre sıralı."""
+    """Available devices, sorted by qubit count."""
     return sorted(
         ({"device_id": b.name, "num_qubits": b.num_qubits} for b in _provider().backends()),
         key=lambda d: (d["num_qubits"], d["device_id"]),
@@ -137,9 +137,9 @@ def _scaled(value: Optional[float], factor: float) -> Optional[float]:
 
 @lru_cache(maxsize=None)
 def get_snapshot(device_id: str) -> CalibrationSnapshot:
-    """Cihazın qubit ve kuplör bazlı kalibrasyon snapshot'ı.
+    """Per-qubit and per-coupler calibration snapshot of the device.
 
-    Fake backend verisi statik olduğundan sonuç süreç içinde önbelleklenir.
+    Fake backend data is static, so the result is cached for the process.
     """
     from qiskit.circuit import CONTROL_FLOW_OP_NAMES
 
@@ -175,7 +175,7 @@ def get_snapshot(device_id: str) -> CalibrationSnapshot:
         if op_name in {"delay", "barrier"}:
             continue
         for qargs, inst_props in (target[op_name] or {}).items():
-            if qargs is None:  # kontrol akışı gibi qubit'e bağlı olmayan işlemler
+            if qargs is None:  # operations not tied to qubits, such as control flow
                 continue
             gates.append(
                 GateCalibration(
