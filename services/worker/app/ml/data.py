@@ -1,4 +1,4 @@
-"""Veri seti okuma ve bütünlük kontrolü."""
+"""Dataset loading and integrity checks."""
 from __future__ import annotations
 
 import gzip
@@ -18,7 +18,7 @@ class DatasetError(ValueError):
 
 @dataclass
 class Run:
-    """Bir (devre, cihaz, drift) örneği; dağılımlar ``Distribution`` nesnesi."""
+    """One (circuit, device, drift) sample; distributions are ``Distribution`` objects."""
 
     run_id: str
     circuit_id: str
@@ -38,7 +38,7 @@ class Dataset:
     manifest: dict
     calibrations: dict[str, dict]
     runs: list[Run]
-    circuits_qasm: dict[str, str] = None  # yalnızca analiz (kâhin) için
+    circuits_qasm: dict[str, str] = None  # for analysis (the oracle) only
 
     @property
     def devices(self) -> list[str]:

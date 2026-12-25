@@ -28,7 +28,7 @@ def test_dataset_files_and_manifest(tmp_path):
     circuits = _read(tmp_path / "circuits.jsonl")
     runs = _read(tmp_path / "runs.jsonl.gz")
     drifts = _read(tmp_path / "drifts.jsonl")
-    # basis n=1..3 + bell + ghz n=3 = 5 devre; 2 cihaz × 2 drift
+    # basis n=1..3 + bell + ghz n=3 = 5 circuits; 2 devices × 2 drifts
     assert len(circuits) == 5
     assert len(runs) == 5 * 2 * 2
     assert len(drifts) == 4
@@ -41,7 +41,7 @@ def test_dataset_files_and_manifest(tmp_path):
     assert run["drift_id"] in {d["drift_id"] for d in drifts}
     assert "circuit" not in run["transpile"]
     assert sum(run["reference"]["probs"].values()) == __import__("pytest").approx(1.0)
-    # ML girdilerinde gizli drift bilgisi yok
+    # no hidden drift information in the ML inputs
     assert "readout" not in json.dumps(run)
 
 
@@ -56,7 +56,7 @@ def test_capacity_skip_and_cli(tmp_path):
     main(["--out", str(tmp_path), "--devices", "fake_armonk", "--max-qubits", "2",
           "--instances", "1", "--drifts", "1", "--shots", "128", "--families", "basis,bell"])
     manifest = json.loads((tmp_path / "manifest.json").read_text())
-    # fake_armonk 1 qubit: basis n=2 ve bell atlanır
+    # fake_armonk has 1 qubit: basis n=2 and bell are skipped
     assert {s["circuit_id"] for s in manifest["skipped"]} == {"basis_n2_i0", "bell_n2_i0"}
     assert manifest["files"]["runs.jsonl.gz"]["rows"] == 1
 

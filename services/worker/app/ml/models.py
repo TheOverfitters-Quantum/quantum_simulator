@@ -1,12 +1,13 @@
-"""Modeller (KD-05).
+"""Models (KD-05).
 
-* ``CorrectionModel`` — (run, bitstring) satırları üzerinde gradient boosting;
-  analitik readout düzeltmesinin üstüne kalan log-oranı tahmin eder, sonra dağılımı
-  yeniden kurar ve normalize eder.
-* ``ErrorLevelModel`` — run başına skaler: ideal ile gerçek (referans) çıktı
-  arasındaki TVD. Kullanıcıya "bu devre bu cihazda ne kadar bozulur" cevabı.
+* ``CorrectionModel`` — gradient boosting on (run, bitstring) rows; predicts the
+  log-ratio left on top of the analytic readout correction, then rebuilds and
+  normalises the distribution.
+* ``ErrorLevelModel`` — one scalar per run: the TVD between the ideal and the real
+  (reference) output. It answers the user's "how much does this circuit degrade on
+  this device".
 
-Yalnızca scikit-learn; ek bağımlılık yok.
+scikit-learn only; no extra dependencies.
 """
 from __future__ import annotations
 
@@ -51,7 +52,7 @@ class CorrectionModel:
     def fit(self, views: list[RunView]) -> "CorrectionModel":
         X, y, idx = outcome_matrix(views)
         X = self._x(X)
-        # Büyük olasılıklı bitstring'ler TVD'ye daha çok katkı yapar.
+        # High-probability bitstrings contribute more to the TVD.
         w = np.concatenate(
             [np.maximum(np.exp(v.outcome_features[:, 1]), np.exp(v.outcome_features[:, 0])) for v in views]
         ) + 1e-3
@@ -66,8 +67,8 @@ class CorrectionModel:
 
 @dataclass
 class ErrorLevelModel:
-    """İdeal→gerçek TVD'yi, analitik tahminin (ideal→readout_fix TVD) üstüne kalan
-    fark olarak öğrenir; doğrudan öğrenmek bu küçük veride daha kötü sonuç veriyor."""
+    """Learns the ideal→real TVD as the gap left on top of the analytic estimate
+    (ideal→readout_fix TVD); learning it directly does worse on this small dataset."""
 
     seed: int = 0
 

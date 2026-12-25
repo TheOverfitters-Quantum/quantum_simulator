@@ -1,22 +1,22 @@
-"""Öğrenilmiş gürültü modeli — simülasyon döngüde (KD-05, "farkı kapat").
+"""Learned noise model — simulation in the loop (KD-05, "close the gap").
 
-Sinir ağı çıktı dağılımını doğrudan tahmin etmek yerine, **hata parametrelerini**
-tahmin eder; dağılımı Qiskit Aer hesaplar. Böylece girişim (koherent hatanın çıktıyı
-nasıl değiştirdiği) öğrenilmek zorunda kalmaz, simülatör onu zaten bilir.
+Instead of predicting the output distribution directly, it predicts the **error
+parameters** and Qiskit Aer computes the distribution. So interference (how coherent
+error changes the output) does not have to be learned; the simulator already knows it.
 
-Varsayılan hata ailesi (bildirilen kalibrasyonla Aer'in baseline'ına eklenir):
+Default error family (added to Aer's baseline with the reported calibration):
 
-* her kuplör e için iki-qubit kapıdan sonra ``RZX(θ_e)``
-* her komşu çift (x, c) için ``RZZ(φ_xc)`` (c devrede değilse x'te ``RZ``)
+* ``RZX(θ_e)`` after the two-qubit gate on each coupler e
+* ``RZZ(φ_xc)`` for each neighbouring pair (x, c) (``RZ`` on x if c is not in the circuit)
 
-Parametreler bildirilen kalibrasyondan log-doğrusal modellerle gelir:
+The parameters come from the reported calibration through log-linear models:
 
-    log θ_e  = w · [1, log hata_e, log süre_e, log T1_e, log T2_e, log |Δf|_e]
+    log θ_e  = w · [1, log error_e, log duration_e, log T1_e, log T2_e, log |Δf|_e]
     log φ_xc = v · [1, log 1/|Δf|_xc, log T1_x, log T2_c]
 
-``w`` ve ``v`` eğitim cihazlarında, Aer'in örneklemesiz (kesin) simülasyon çıktısı
-ile referans arasındaki ortalama TVD en aza indirilerek bulunur (türev gerektirmeyen
-Powell yöntemi). Yeni cihazda yalnızca onun bildirilen kalibrasyonu kullanılır.
+``w`` and ``v`` are found on the training devices by minimising the mean TVD between
+Aer's sampling-free (exact) simulation output and the reference (derivative-free
+Powell method). On a new device only its reported calibration is used.
 
 Optional saturation (``saturation=True``): real coherent errors cannot grow without
 bound, so each law gets a learnable soft cap, ``θ = cap · tanh(raw / cap)`` with
@@ -27,9 +27,10 @@ Few-shot device adaptation (KD-17, ``app.ml.adapt``): a device can get its own s
 of the two intercepts (``device_shifts``), fitted on a few runs measured on it. The
 law's slopes stay those learned on the training devices.
 
-Bu ailenin, sentetik referansı üreten süreçle aynı biçimde olduğu bilinmektedir
-(iyi tanımlanmış model). Öğrenilen ağırlıkların gizli yasayı (θ ∝ √hata, φ ∝ 1/|Δf|)
-bulup bulmadığı raporlanır; yanlış tanımlanmış aileye dayanıklılık ayrıca test edilir.
+This family is known to have the same form as the process that produces the
+synthetic reference (a well-specified model). Whether the learned weights recover the
+hidden law (θ ∝ √error, φ ∝ 1/|Δf|) is reported; robustness to a misspecified family
+is tested separately.
 """
 from __future__ import annotations
 
@@ -114,12 +115,12 @@ def _device_data(device_id: str, table: DeviceTable, calib: dict) -> _DeviceData
 
 @dataclass
 class LearnedTwin:
-    """``fit(views)`` / ``predict(views)``: CorrectionModel ile aynı arayüz."""
+    """``fit(views)`` / ``predict(views)``: the same interface as CorrectionModel."""
 
     circuits_qasm: dict[str, str]
     calibrations: dict[str, dict]
     seed: int = 0
-    max_pairs: int = 1200          # optimizasyonda kullanılan (devre, cihaz) çifti
+    max_pairs: int = 1200          # (circuit, device) pairs used in optimisation
     max_evals: int = 600
     asymmetric_readout: bool = True
     saturation: bool = False
@@ -130,7 +131,7 @@ class LearnedTwin:
     # device_id -> (θ, φ) intercept shifts fitted on a few measured runs (KD-17).
     device_shifts: dict = field(default_factory=dict)
 
-    # --- yardımcılar --------------------------------------------------------
+    # --- helpers -----------------------------------------------------------
 
     def _transpiled(self, circuit_id: str, device_id: str):
         key = (circuit_id, device_id)
@@ -206,7 +207,7 @@ class LearnedTwin:
         )
 
     def _simulate(self, groups: dict[str, list[str]], params: np.ndarray) -> dict[tuple[str, str], Distribution]:
-        """groups: device_id → devre listesi. Döner: (devre, cihaz) → kesin dağılım."""
+        """groups: device_id → list of circuits. Returns (circuit, device) → exact distribution."""
         from quant_core import simulation as S
 
         out = {}
@@ -220,7 +221,7 @@ class LearnedTwin:
             out.update({(c, device_id): d for c, d in zip(circuit_ids, dists)})
         return out
 
-    # --- eğitim -------------------------------------------------------------
+    # --- training ----------------------------------------------------------
 
     def fit(self, views: list[RunView]) -> "LearnedTwin":
         from scipy.optimize import minimize
@@ -230,11 +231,11 @@ class LearnedTwin:
             self._device(v)
         all_e = np.vstack([d.edge_x for d in self._dev.values() if len(d.edges)])
         all_p = np.vstack([d.pair_x for d in self._dev.values() if len(d.pairs)])
-        # Merkezleme: bias terimi "tipik kuplör/çift" değerini temsil eder.
+        # Centring: the bias term stands for a "typical coupler/pair".
         self.x_center_e = np.r_[0.0, all_e[:, 1:].mean(0)]
         self.x_center_p = np.r_[0.0, all_p[:, 1:].mean(0)]
 
-        # (devre, cihaz) → o çiftin referansları (her drift bir referans).
+        # (circuit, device) → that pair's references (one per drift).
         refs: dict[tuple[str, str], list[Distribution]] = defaultdict(list)
         for v in views:
             refs[(v.run.circuit_id, v.run.device_id)].append(v.run.reference)
@@ -288,7 +289,7 @@ class LearnedTwin:
         return [preds[(v.run.circuit_id, v.run.device_id)] for v in views]
 
     def learned_law(self) -> dict:
-        """Öğrenilen ağırlıklar (log-log eğimleri). Gizli yasa: θ ∝ hata^0.5, φ ∝ (1/|Δf|)^1."""
+        """Learned weights (log-log slopes). Hidden law: θ ∝ error^0.5, φ ∝ (1/|Δf|)^1."""
         w, v, cap_t, cap_p = self._unpack(self.params_)
         caps = {}
         if self.saturation:

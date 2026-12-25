@@ -1,15 +1,15 @@
-"""Analitik readout düzeltmesi — ML'in geçmesi gereken fizik-bilgili karşılaştırma.
+"""Analytic readout correction — the physics-informed comparison ML has to beat.
 
-Qiskit Aer baseline'ı readout hatasını simetrik alır (``readout_error``). Kalibrasyon
-ise iki yönü ayrı bildirir: ``prob_meas1_prep0`` (0 hazırlandı, 1 okundu) ve
-``prob_meas0_prep1``. Her ölçülen bit için baseline'ın simetrik karışıklık matrisi
-geri alınır, asimetrik olan uygulanır:
+The Qiskit Aer baseline treats readout error as symmetric (``readout_error``). The
+calibration reports the two directions separately: ``prob_meas1_prep0`` (prepared 0,
+read 1) and ``prob_meas0_prep1``. For each measured bit the baseline's symmetric
+confusion matrix is undone and the asymmetric one applied:
 
     T = M_asym · M_sym⁻¹
 
-Sonuç negatif çıkabilir; sıfıra kırpılıp yeniden normalize edilir. 2^n'lik yoğun
-vektör kurulduğu için yalnızca ``MAX_DENSE_BITS``'e kadar uygulanır; üstünde
-baseline olduğu gibi döner.
+The result can go negative; it is clipped at zero and renormalised. A dense 2^n
+vector is built, so it is applied only up to ``MAX_DENSE_BITS``; above that the
+baseline is returned unchanged.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _bit_transforms(measured: list, qubits: dict[int, dict]) -> list[np.ndarray]
             continue
         e = cal["readout_error"] or 0.0
         p01, p10 = cal["prob_meas1_prep0"], cal["prob_meas0_prep1"]
-        # Sütun: gerçek durum, satır: okunan değer.
+        # Column: true state, row: value read.
         m_sym = np.array([[1 - e, e], [e, 1 - e]])
         m_asym = np.array([[1 - p01, p10], [p01, 1 - p10]])
         mats.append(m_asym @ np.linalg.inv(m_sym))
@@ -40,7 +40,7 @@ def readout_corrected(baseline: Distribution, measured: list, qubits: dict[int, 
     n = baseline.num_bits
     if n == 0 or n > MAX_DENSE_BITS:
         return baseline
-    # Tensör eksenleri: eksen k = klasik bit (n-1-k); bitstring soldan okunur.
+    # Tensor axes: axis k = classical bit (n-1-k); the bitstring is read from the left.
     vec = np.zeros(2**n)
     for key, p in baseline.probs.items():
         vec[int(key, 2)] = p

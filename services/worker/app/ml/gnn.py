@@ -1,25 +1,25 @@
-"""Devre DAG'ı üzerinde GNN düzeltme modeli (KD-05) ve aynı mimarinin graf'sız MLP hali.
+"""GNN correction model on the circuit DAG (KD-05) and the same architecture as a graph-free MLP.
 
-Mimari:
+Architecture:
 
-1. **Düğüm kodlayıcı** — kapı özellikleri (``graph.NODE_FEATURES``) → gizli vektör.
-2. **Mesaj geçirme** (``layers`` kat) — her düğüm, tel üzerindeki öncül ve ardıl
-   kapılardan ayrı ağırlıklarla ortalama alır; artık bağlantı + LayerNorm.
-3. **Havuzlama** — her qubit teli için düğüm ortalaması; bütün graf için ortalama ve
-   maksimum.
-4. **Çıktı skorlayıcı** — her aday bitstring için: çıktı özellikleri, run özellikleri,
-   graf vektörü ve ölçülen tellerin vektörlerinin bit=1 / bit=0 ortalamaları → MLP →
-   log-oran düzeltmesi.
+1. **Node encoder** — gate features (``graph.NODE_FEATURES``) → hidden vector.
+2. **Message passing** (``layers`` layers) — each node averages over its predecessor
+   and successor gates on its wires with separate weights; residual connection + LayerNorm.
+3. **Pooling** — node mean per qubit wire; mean and max over the whole graph.
+4. **Output scorer** — for each candidate bitstring: output features, run features, the
+   graph vector and the bit=1 / bit=0 means of the measured wires' vectors → MLP →
+   log-ratio correction.
 
-Tahmin edilen dağılım ``softmax(log(önsel + a) + düzeltme)`` olarak aday kümesi
-üzerinde kurulur; kayıp dağılım üzerinden (KL, TVD ya da ikisi). Son katman sıfırla
-başlatıldığından eğitim önselden başlar. Önsel ``readout_fix`` (analitik düzeltme)
-ya da ``gbm``'dir; ikincisinde ağ yalnızca GBM'in kaçırdığını öğrenir (hibrit).
-GBM önseli eğitim kümesinde iç çapraz doğrulamayla (cihaz bazlı, out-of-fold)
-üretilir; böylece ağ, GBM'in eğitim verisindeki iyimser tahminlerine alışmaz.
+The predicted distribution is built over the candidate set as
+``softmax(log(prior + a) + correction)``; the loss is on the distribution (KL, TVD or
+both). The last layer is zero-initialised, so training starts from the prior. The prior
+is ``readout_fix`` (analytic correction) or ``gbm``; with the latter the network learns
+only what the GBM missed (hybrid). The GBM prior on the training set comes from inner
+cross-validation (per device, out-of-fold), so the network does not get used to the
+GBM's optimistic predictions on its own training data.
 
-``use_graph=False`` ile 1–3. adımlar atlanır: aynı skorlayıcı yalnızca özet
-özelliklerle çalışır (MLP). GNN ile MLP arasındaki fark, devre yapısının katkısıdır.
+With ``use_graph=False`` steps 1–3 are skipped: the same scorer works on summary
+features only (MLP). The difference between GNN and MLP is what circuit structure contributes.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from app.ml.graph import NODE_FEATURES, CircuitGraph, build_graph
 from quant_core.distributions import Distribution
 
 
-# --- toplu (batch) tensörler ------------------------------------------------
+# --- batched tensors --------------------------------------------------------
 
 
 @dataclass
@@ -46,22 +46,22 @@ class _Batch:
     edge_dst: torch.Tensor
     node_graph: torch.Tensor
     wire_node: torch.Tensor
-    wire_index: torch.Tensor  # global tel indeksi
+    wire_index: torch.Tensor  # global wire index
     wire_graph: torch.Tensor
     num_wires: int
     num_graphs: int
-    run_x: torch.Tensor        # (graf, run özellik)
-    out_x: torch.Tensor        # (aday, çıktı özellik)
-    out_graph: torch.Tensor    # (aday,) hangi grafa ait
-    bit_row: torch.Tensor      # (aday×bit çifti,) aday indeksi
-    bit_wire: torch.Tensor     # global tel indeksi
+    run_x: torch.Tensor        # (graph, run feature)
+    out_x: torch.Tensor        # (candidate, output feature)
+    out_graph: torch.Tensor    # (candidate,) which graph it belongs to
+    bit_row: torch.Tensor      # (candidate×bit pair,) candidate index
+    bit_wire: torch.Tensor     # global wire index
     bit_value: torch.Tensor    # 0/1
     log_prior: torch.Tensor    # log(readout_fix + a)
-    target: torch.Tensor       # aday kümesine normalize edilmiş referans
+    target: torch.Tensor       # reference normalised over the candidate set
 
 
 def _collate(items, stats) -> _Batch:
-    """items: (view, graph, önsel dağılım) üçlüleri."""
+    """items: (view, graph, prior distribution) triples."""
     xs, es, ed, ng, wn, wi, wg, rx, ox, og, br, bw, bv, lp, tg = ([] for _ in range(15))
     node_off = wire_off = row_off = 0
     for gi, (view, graph, prior_dist) in enumerate(items):
@@ -144,8 +144,8 @@ class _MessageLayer(nn.Module):
         super().__init__()
         self.drop = nn.Dropout(dropout)
         self.self_lin = nn.Linear(h, h)
-        self.fwd = nn.Linear(h, h, bias=False)   # öncüllerden gelen
-        self.bwd = nn.Linear(h, h, bias=False)   # ardıllardan gelen
+        self.fwd = nn.Linear(h, h, bias=False)   # from predecessors
+        self.bwd = nn.Linear(h, h, bias=False)   # from successors
         self.norm = nn.LayerNorm(h)
 
     def forward(self, h, src, dst):
@@ -175,7 +175,7 @@ class CircuitNet(nn.Module):
         nn.init.zeros_(self.scorer[-1].bias)
 
     def forward(self, b: _Batch) -> torch.Tensor:
-        """Aday başına log-olasılık (her graf içinde normalize)."""
+        """Log-probability per candidate (normalised within each graph)."""
         parts = [b.out_x, self.run_enc(b.run_x)[b.out_graph]]
         if self.use_graph:
             h = self.node_enc(b.x)
@@ -194,8 +194,8 @@ class CircuitNet(nn.Module):
 
 
 def _loss(log_p: torch.Tensor, b: _Batch, kind: str = "kl") -> torch.Tensor:
-    """``kl``: KL(referans ‖ tahmin); ``tvd``: ½Σ|p − q| (değerlendirme metriğiyle aynı);
-    ``mix``: ikisinin toplamı."""
+    """``kl``: KL(reference ‖ prediction); ``tvd``: ½Σ|p − q| (same as the evaluation metric);
+    ``mix``: the sum of both."""
     t = b.target
     out = 0.0
     if kind in ("kl", "mix"):
@@ -207,7 +207,7 @@ def _loss(log_p: torch.Tensor, b: _Batch, kind: str = "kl") -> torch.Tensor:
     return out
 
 
-# --- eğitim arayüzü (CorrectionModel ile aynı) -----------------------------
+# --- training interface (same as CorrectionModel) --------------------------
 
 
 @dataclass
@@ -291,7 +291,7 @@ class NeuralCorrectionModel:
         self._fit_stats(views, graphs)
         items = list(zip(views, graphs, self._priors(views, training=True)))
 
-        # Erken durdurma için devre bazlı doğrulama kümesi (aynı devre iki tarafta olmaz).
+        # Per-circuit validation set for early stopping (no circuit on both sides).
         circuits = sorted({v.run.circuit_id for v in views})
         rng.shuffle(circuits)
         val_c = set(circuits[: max(1, int(len(circuits) * self.val_fraction))]) if len(circuits) > 4 else set()

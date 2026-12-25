@@ -31,7 +31,7 @@ def dataset_dir(tmp_path_factory):
 def test_readout_fix_single_bit():
     e, p01, p10 = 0.04, 0.01, 0.07
     qubits = {3: {"readout_error": e, "prob_meas1_prep0": p01, "prob_meas0_prep1": p10}}
-    baseline = Distribution(num_bits=1, probs={"1": 1 - e, "0": e})  # |1⟩, simetrik okuma hatası
+    baseline = Distribution(num_bits=1, probs={"1": 1 - e, "0": e})  # |1⟩, symmetric readout error
     fixed = readout_corrected(baseline, [3], qubits)
     assert fixed.get("0") == pytest.approx(p10)
     assert fixed.get("1") == pytest.approx(1 - p10)
@@ -39,7 +39,7 @@ def test_readout_fix_single_bit():
 
 def test_readout_fix_respects_bit_order_and_unmeasured():
     qubits = {0: {"readout_error": 0.1, "prob_meas1_prep0": 0.0, "prob_meas0_prep1": 0.2}}
-    # c0 ← qubit 0 (düzeltilir), c1 ölçülmemiş (dokunulmaz)
+    # c0 ← qubit 0 (corrected), c1 unmeasured (left alone)
     baseline = Distribution(num_bits=2, probs={"01": 0.9, "00": 0.1})
     fixed = readout_corrected(baseline, [0, None], qubits)
     assert fixed.get("00") == pytest.approx(0.2)
@@ -102,7 +102,7 @@ def test_evaluate_report_shape(dataset_dir):
     assert report["folds"] == 3 and o["runs"] == len(views)
     assert set(o["tvd"]) == {"baseline", "readout_fix", "gbm"}
     assert 0 <= o["floor"] < o["tvd"]["baseline"]
-    # Analitik readout düzeltmesi baseline'dan iyi olmalı (referans asimetrik readout içeriyor).
+    # The analytic readout correction must beat the baseline (the reference has asymmetric readout).
     assert o["tvd"]["readout_fix"] < o["tvd"]["baseline"]
 
 
@@ -122,4 +122,4 @@ def test_coherent_proxies_use_reported_calibration_only(dataset_dir):
     two = coherent_proxies({"0-1": 2}, table)
     assert two["coh_sum"] == pytest.approx(2 * one["coh_sum"])
     assert two["coh_sq"] == pytest.approx(4 * one["coh_sq"])
-    assert one["zz_sum"] > 0  # 0-1 kuplörünün 2 numaralı komşusu var
+    assert one["zz_sum"] > 0  # coupler 0-1 has neighbour 2

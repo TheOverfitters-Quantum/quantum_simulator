@@ -1,13 +1,13 @@
-"""Transpile edilmiş devreden GNN girdisi (KD-05).
+"""GNN input from a transpiled circuit (KD-05).
 
-* **Düğüm** = bir kapı ya da ölçüm (fiziksel qubitler üzerinde).
-* **Kenar** = aynı qubit telinde art arda gelen iki işlem (DAG, ileri yönlü).
-* **Tel** = devrenin dokunduğu her fiziksel qubit; ölçülen klasik bitler tellere bağlanır.
+* **Node** = a gate or a measurement (on physical qubits).
+* **Edge** = two consecutive operations on the same qubit wire (DAG, forward).
+* **Wire** = every physical qubit the circuit touches; measured classical bits attach to wires.
 
-Düğüm özellikleri yalnızca kapının kendisinden ve *bildirilen* kalibrasyondan gelir:
-kapı tipi, açı, ilgili qubit/kuplör hataları, T1/T2, ölçüm hataları, komşulara frekans
-yakınlığı (crosstalk maruziyeti) ve aynı kuplörde kaçıncı iki-qubit kapı olduğu
-(koherent hata birikimi). Gizli drift ve sistematik değerler kullanılmaz.
+Node features come only from the gate itself and the *reported* calibration: gate type,
+angle, the relevant qubit/coupler errors, T1/T2, measurement errors, frequency proximity
+to neighbours (crosstalk exposure) and which two-qubit gate on the same coupler this is
+(coherent error build-up). Hidden drift and systematic values are not used.
 """
 from __future__ import annotations
 
@@ -33,13 +33,13 @@ NODE_FEATURES = [
 
 @dataclass
 class CircuitGraph:
-    x: np.ndarray            # (düğüm, len(NODE_FEATURES))
-    edge_src: np.ndarray     # (kenar,)
+    x: np.ndarray            # (node, len(NODE_FEATURES))
+    edge_src: np.ndarray     # (edge,)
     edge_dst: np.ndarray
-    wire_node: np.ndarray    # (düğüm-tel çifti,) düğüm indeksi
-    wire_index: np.ndarray   # aynı uzunlukta, yerel tel indeksi
+    wire_node: np.ndarray    # (node-wire pair,) node index
+    wire_index: np.ndarray   # same length, local wire index
     num_wires: int
-    clbit_wire: np.ndarray   # (klasik bit,) yerel tel indeksi; ölçülmeyen bit -1
+    clbit_wire: np.ndarray   # (classical bit,) local wire index; -1 if unmeasured
 
 
 def _gate_type(name: str, nq: int) -> str:

@@ -1,13 +1,15 @@
-"""Bilinebilir tavan ("kâhin") — modellerin ne kadar yol aldığını ölçmek için.
+"""Knowable ceiling (the "oracle") — to measure how far the models have come.
 
-Kâhin, referansı üreten sürecin *formunu* ve bildirilen kalibrasyonu bilir: asimetrik
-readout ve sistematik hataların formülü. Bilmediği iki şey vardır: cihaza özgü gizli
-çarpanlar (``persistent_sigma``) ve günlük drift. Yani yalnızca gözlenebilir bilgiyle
-yapılabilecek en iyi tahminin bir yaklaşığıdır.
+The oracle knows the *form* of the process that produces the reference and the
+reported calibration: the formulas of asymmetric readout and the systematic errors.
+It does not know two things: the hidden device-specific factors (``persistent_sigma``)
+and the daily drift. So it approximates the best prediction possible from observable
+information alone.
 
-Kâhin bir model değildir, sentetik dünyanın sırrını kullanır; yalnızca analiz için
-raporlanır. Model ile kâhin arasındaki fark "öğrenilebilir ama öğrenilmemiş" kısımdır,
-kâhin ile shot gürültüsü tabanı arasındaki fark ise gizli bilginin bedelidir.
+The oracle is not a model; it uses the synthetic world's secret and is reported for
+analysis only. The gap between a model and the oracle is the "learnable but not yet
+learned" part; the gap between the oracle and the shot-noise floor is the price of the
+hidden information.
 """
 from __future__ import annotations
 

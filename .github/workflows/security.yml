@@ -5,5 +5,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # TODO: gitleaks / trufflehog + bağımlılık lisans envanteri (PKE-Plan STD-04, E-05, E-08)
+      # TODO: gitleaks / trufflehog + dependency licence inventory (PKE-Plan STD-04, E-05, E-08)
       - run: echo "secret scan placeholder"

@@ -1,16 +1,16 @@
-"""Özellik çıkarımı (KD-05).
+"""Feature extraction (KD-05).
 
-İki seviye:
+Two levels:
 
-* **Run özellikleri** — devre yapısı, transpile sonucu ve *bildirilen* kalibrasyonun
-  devrenin kullandığı qubitler üzerindeki özetleri. Gizli drift hiçbir zaman
-  kullanılmaz.
-* **Çıktı (bitstring) özellikleri** — her aday bitstring için baseline, analitik
-  readout düzeltmesi ve ideal olasılıkları; hangi bitlerin 1 olduğu ve o bitlerin
-  ölçüldüğü qubitlerin hata/T1 değerleri.
+* **Run features** — circuit structure, the transpile result and summaries of the
+  *reported* calibration over the qubits the circuit uses. The hidden drift is never
+  used.
+* **Output (bitstring) features** — for each candidate bitstring, the baseline,
+  analytic readout correction and ideal probabilities; which bits are 1, and the
+  error/T1 values of the qubits those bits are measured on.
 
-Model her (run, bitstring) satırı için ``log((ref + a) / (fix + a))`` hedefini öğrenir:
-analitik düzeltmenin üstüne kalan farkı (ör. bildirilenden kötü kalibrasyon).
+For each (run, bitstring) row the model learns the target ``log((ref + a) / (fix + a))``:
+the gap left on top of the analytic correction (e.g. calibration worse than reported).
 """
 from __future__ import annotations
 
@@ -66,11 +66,11 @@ def device_table(calib: dict) -> DeviceTable:
 
 
 def coherent_proxies(edge_counts: dict[str, int], table: DeviceTable) -> dict[str, float]:
-    """Bildirilen kalibrasyondan koherent hata vekilleri (gizli değerler kullanılmaz).
+    """Coherent-error proxies from the reported calibration (hidden values are not used).
 
-    * ``coh_sum``: Σ_kuplör n·√hata — toplam beklenen aşırı dönme
-    * ``coh_sq``: Σ (n·√hata)² — aynı kuplörde biriken koherent hata (karesel büyür)
-    * ``zz_sum``: Σ_kuplör n·Σ_komşu 1/|Δf| — crosstalk maruziyeti
+    * ``coh_sum``: Σ_coupler n·√error — total expected over-rotation
+    * ``coh_sq``: Σ (n·√error)² — coherent error piling up on the same coupler (grows quadratically)
+    * ``zz_sum``: Σ_coupler n·Σ_neighbour 1/|Δf| — crosstalk exposure
     """
     coh_sum = coh_sq = zz_sum = 0.0
     max_count = 0
@@ -111,7 +111,7 @@ OUTCOME_FEATURES = [
 
 @dataclass
 class RunView:
-    """Bir run için hesaplanmış her şey: özellikler, adaylar ve analitik düzeltme."""
+    """Everything computed for one run: features, candidates and the analytic correction."""
 
     run: Run
     fix: Distribution
@@ -143,9 +143,9 @@ def _entropy(d: Distribution) -> float:
 
 
 def build_view(run: Run, table: DeviceTable, max_candidates: int = 4096, prior: Distribution | None = None) -> RunView:
-    """``prior`` verilirse analitik readout düzeltmesi yerine o dağılım başlangıç noktası
-    (``fix``) olur; modeller onun üstüne kalan farkı öğrenir (ör. öğrenilmiş gürültü
-    modelinin tahmini)."""
+    """If ``prior`` is given, that distribution is the starting point (``fix``) instead of
+    the analytic readout correction; models learn the gap left on top of it (e.g. the
+    learned noise model's prediction)."""
     tr = run.transpile
     measured = tr.get("measured_qubits") or []
     active = tr["active_qubits"]
@@ -195,7 +195,7 @@ def build_view(run: Run, table: DeviceTable, max_candidates: int = 4096, prior: 
     }
     run_vec = np.array([run_values[k] for k in RUN_FEATURES], dtype=float)
 
-    # Adaylar: baseline ∪ ideal ∪ (anlamlı) analitik düzeltme desteği.
+    # Candidates: baseline ∪ ideal ∪ the (significant) support of the analytic correction.
     cands = set(run.baseline.probs) | set(run.ideal.probs)
     cands |= {k for k, p in fix.probs.items() if p > 1e-4}
     candidates = sorted(cands, key=lambda k: -fix.get(k))[:max_candidates]
@@ -234,7 +234,7 @@ def build_view(run: Run, table: DeviceTable, max_candidates: int = 4096, prior: 
 
 
 def rebase_views(views: list[RunView], priors: list[Distribution]) -> list[RunView]:
-    """Aynı run'lar, başlangıç noktası ``priors`` olacak şekilde yeniden kurulur."""
+    """The same runs, rebuilt with ``priors`` as the starting point."""
     return [build_view(v.run, v.table, prior=p) for v, p in zip(views, priors)]
 
 
@@ -244,7 +244,7 @@ def build_views(dataset) -> list[RunView]:
 
 
 def outcome_matrix(views: list[RunView], with_target: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Satır = (run, aday bitstring). Döner: X, y, satırın ait olduğu view indeksi.
+    """Row = (run, candidate bitstring). Returns X, y and the view index of each row.
 
     ``with_target=False`` at prediction time: there is no reference, y is zeros."""
     xs, ys, idx = [], [], []
