@@ -1,4 +1,5 @@
 import pytest
+import dataclasses
 import gzip
 import json
 
@@ -93,3 +94,36 @@ def test_systematic_scale_flag(tmp_path):
     assert manifest["config"]["systematic_spec"]["enabled"] is False
     row = json.loads((tmp_path / "systematics.jsonl").read_text().splitlines()[0])
     assert not row["overrotation"] and not row["zz"]
+
+
+def test_merge_equals_single_build(tmp_path):
+    from app.dataset import merge_datasets
+
+    build_dataset(CONFIG, tmp_path / "joint", log=lambda *_: None)
+    for device in CONFIG.devices:
+        build_dataset(dataclasses.replace(CONFIG, devices=(device,)), tmp_path / device, log=lambda *_: None)
+    merged = merge_datasets([tmp_path / d for d in CONFIG.devices], tmp_path / "merged", log=lambda *_: None)
+    assert merged == json.loads((tmp_path / "joint" / "manifest.json").read_text())
+    for name in ["manifest.json", "circuits.jsonl", "calibrations.jsonl", "drifts.jsonl",
+                 "systematics.jsonl", "runs.jsonl.gz"]:
+        assert (tmp_path / "merged" / name).read_bytes() == (tmp_path / "joint" / name).read_bytes(), name
+
+
+def test_merge_rejects_mismatched_parts(tmp_path, capsys):
+    from app.dataset import DatasetMergeError, merge_datasets
+
+    quiet = lambda *_: None  # noqa: E731
+    build_dataset(dataclasses.replace(CONFIG, devices=("fake_lima",)), tmp_path / "lima", log=quiet)
+    build_dataset(dataclasses.replace(CONFIG, devices=("fake_manila",), shots=256), tmp_path / "manila", log=quiet)
+    with pytest.raises(DatasetMergeError, match="shots|config"):
+        merge_datasets([tmp_path / "lima", tmp_path / "manila"], tmp_path / "out", log=quiet)
+    with pytest.raises(DatasetMergeError, match="fake_lima"):
+        merge_datasets([tmp_path / "lima", tmp_path / "lima"], tmp_path / "out", log=quiet)
+
+    # a tampered part is refused before anything is written
+    runs = tmp_path / "lima" / "runs.jsonl.gz"
+    runs.write_bytes(runs.read_bytes() + b"x")
+    with pytest.raises(SystemExit):
+        main(["merge", "--out", str(tmp_path / "out2"), str(tmp_path / "lima")])
+    assert "sha256" in capsys.readouterr().err
+    assert not (tmp_path / "out2").exists()

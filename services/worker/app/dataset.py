@@ -14,9 +14,15 @@ devices × drift samples and writes them to a directory:
 
 Same configuration + same library versions → byte-for-byte identical files.
 
-Example::
+Every seed is derived from the circuit and device names, never from the order of
+the work, so a dataset can be built one device at a time (in parallel, resuming
+after an interruption) and merged: the merged directory is byte-for-byte the one a
+single run over all devices would write.
+
+Examples::
 
     python -m app.dataset --out data/v1 --devices fake_manila,fake_lima --max-qubits 5
+    python -m app.dataset merge --out data/v1 data/parts/fake_manila data/parts/fake_lima
 """
 from __future__ import annotations
 
@@ -92,7 +98,11 @@ class _JsonlWriter:
             self._fh = io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
 
     def write(self, obj) -> None:
-        self._fh.write(_dumps(obj) + "\n")
+        self.write_line(_dumps(obj))
+
+    def write_line(self, line: str) -> None:
+        """Write one already serialized row (no trailing newline)."""
+        self._fh.write(line + "\n")
         self.rows += 1
 
     def close(self) -> None:
@@ -227,6 +237,88 @@ def build_dataset(config: DatasetConfig, out_dir: Path, log=print) -> dict:
     return manifest
 
 
+_PER_DEVICE_FILES = ["calibrations.jsonl", "drifts.jsonl", "systematics.jsonl", "runs.jsonl.gz"]
+
+
+class DatasetMergeError(ValueError):
+    pass
+
+
+def _read_lines(path: Path) -> list[str]:
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", encoding="utf-8", newline="\n") as fh:
+        return [line.rstrip("\n") for line in fh if line.strip()]
+
+
+def merge_datasets(parts: list[Path], out_dir: Path, log=print) -> dict:
+    """Merge datasets that differ only in their devices, in the order given.
+
+    The parts must share the format, library versions, configuration (apart from
+    ``devices``) and therefore the circuits; every file is checked against its
+    manifest first. The result equals a single ``build_dataset`` run over the
+    concatenated device lists.
+    """
+    if not parts:
+        raise DatasetMergeError("Birleştirilecek veri seti verilmedi.")
+    manifests = []
+    for part in parts:
+        manifest = json.loads((part / "manifest.json").read_text(encoding="utf-8"))
+        for name, info in manifest["files"].items():
+            if _sha256(part / name) != info["sha256"]:
+                raise DatasetMergeError(f"{part / name} manifest ile uyuşmuyor (sha256).")
+        manifests.append(manifest)
+
+    def shared(m: dict) -> dict:
+        return {
+            "dataset_format_version": m["dataset_format_version"],
+            "distribution_format_version": m["distribution_format_version"],
+            "versions": m["versions"],
+            "config": {k: v for k, v in m["config"].items() if k != "devices"},
+            "circuits": m["files"]["circuits.jsonl"]["sha256"],
+            "hidden_files": m["hidden_files"],
+        }
+
+    first = manifests[0]
+    for part, manifest in zip(parts[1:], manifests[1:]):
+        a, b = shared(first), shared(manifest)
+        if a != b:
+            diff = sorted(k for k in a if a[k] != b[k])
+            raise DatasetMergeError(f"{part} {parts[0]} ile birleştirilemez; farklı alanlar: {', '.join(diff)}")
+    devices = [d for m in manifests for d in m["config"]["devices"]]
+    duplicates = sorted({d for d in devices if devices.count(d) > 1})
+    if duplicates:
+        raise DatasetMergeError(f"Aynı cihaz birden fazla parçada var: {', '.join(duplicates)}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    writers = {name: _JsonlWriter(out_dir / name) for name in ["circuits.jsonl", *_PER_DEVICE_FILES]}
+    try:
+        for line in _read_lines(parts[0] / "circuits.jsonl"):
+            writers["circuits.jsonl"].write_line(line)
+        for part in parts:
+            for name in _PER_DEVICE_FILES:
+                for line in _read_lines(part / name):
+                    writers[name].write_line(line)
+    finally:
+        for w in writers.values():
+            w.close()
+
+    manifest = {
+        "dataset_format_version": first["dataset_format_version"],
+        "distribution_format_version": first["distribution_format_version"],
+        "versions": first["versions"],
+        "config": {**first["config"], "devices": devices},
+        "devices": {d: info for m in manifests for d, info in m["devices"].items()},
+        "skipped": [s for m in manifests for s in m["skipped"]],
+        "files": {
+            name: {"rows": w.rows, "sha256": _sha256(w.path)} for name, w in sorted(writers.items())
+        },
+        "hidden_files": first["hidden_files"],
+    }
+    (out_dir / "manifest.json").write_text(_dumps(manifest) + "\n", encoding="utf-8")
+    log(f"Birleştirildi: {len(parts)} parça, {len(devices)} cihaz, {writers['runs.jsonl.gz'].rows} run → {out_dir}")
+    return manifest
+
+
 def _scaled_spec(
     spec: simulation.SystematicSpec, scale: float = 1.0, sigma: float | None = None
 ) -> simulation.SystematicSpec:
@@ -289,8 +381,24 @@ def _parse_args(argv: list[str]) -> tuple[DatasetConfig, Path]:
     return config, a.out
 
 
+def _merge_main(argv: list[str]) -> None:
+    p = argparse.ArgumentParser(prog="python -m app.dataset merge",
+                                description="Yalnızca cihazları farklı veri setlerini birleştirir")
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("parts", nargs="+", type=Path, help="veri seti klasörleri (bu sırayla)")
+    a = p.parse_args(argv)
+    try:
+        merge_datasets(a.parts, a.out)
+    except DatasetMergeError as exc:
+        p.exit(2, f"Hata: {exc}\n")
+
+
 def main(argv: list[str] | None = None) -> None:
-    config, out = _parse_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["merge"]:
+        _merge_main(argv[1:])
+        return
+    config, out = _parse_args(argv)
     build_dataset(config, out)
 
 
