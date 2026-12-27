@@ -376,7 +376,7 @@ def registration_payload(bundle: Path, artifact_uri: str | None = None) -> dict:
 
 def _cmd_train(a) -> None:
     dataset = load_dataset(a.data)
-    twin_options = {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals}
+    twin_options = {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals, "log_every": 25}
     print(f"{len(dataset.runs)} run, {len(dataset.devices)} cihaz")
     metrics = {}
     if a.cv_folds:
@@ -388,6 +388,7 @@ def _cmd_train(a) -> None:
         "model": {
             "kind": MODEL_KIND,
             "twin": {**twin_options, "features": predictor.twin.features, "saturation": predictor.twin.saturation,
+                     "fit_max_qubits": predictor.twin.fit_max_qubits,
                      "learned_law": predictor.twin.learned_law()},
             "residual": {"drop": list(predictor.residual.drop)},
             "uncertainty": {"alpha": a.alpha, "beta": predictor.uncertainty.beta},

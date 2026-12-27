@@ -128,6 +128,8 @@ class LearnedTwin:
     features: str = "full"         # key of TWIN_FEATURE_SETS
     cap_evals: int = 60            # saturation: stage 2, caps only
     polish_evals: int = 100        # saturation: stage 3, all parameters
+    fit_max_qubits: int = 10       # larger circuits (active qubits) stay out of the fit
+    log_every: int = 0             # print progress every this many objective evaluations
     history: list = field(default_factory=list)
     # device_id -> (θ, φ) intercept shifts fitted on a few measured runs (KD-17).
     device_shifts: dict = field(default_factory=dict)
@@ -237,13 +239,12 @@ class LearnedTwin:
         self.x_center_p = np.r_[0.0, all_p[:, 1:].mean(0)]
 
         # (circuit, device) → that pair's references (one per drift).
-        # Only circuits the density matrix can hold: the objective must be smooth and
-        # cheap; larger ones are still predicted (from trajectories) with the fitted law.
-        from quant_core.simulation import DENSITY_MATRIX_MAX_QUBITS
-
+        # Only circuits up to fit_max_qubits active qubits: the objective must be smooth
+        # and affordable (a 12-qubit density matrix takes ~6 s per evaluation); larger
+        # ones are still predicted with the fitted law.
         refs: dict[tuple[str, str], list[Distribution]] = defaultdict(list)
         for v in views:
-            if v.run_features[_ACTIVE] <= DENSITY_MATRIX_MAX_QUBITS:
+            if v.run_features[_ACTIVE] <= self.fit_max_qubits:
                 refs[(v.run.circuit_id, v.run.device_id)].append(v.run.reference)
         keys = sorted(refs)
         random.Random(self.seed).shuffle(keys)
@@ -256,6 +257,8 @@ class LearnedTwin:
             preds = self._simulate(groups, params)
             loss = float(np.mean([np.mean([tvd(preds[k], r) for r in refs[k]]) for k in keys]))
             self.history.append(loss)
+            if self.log_every and len(self.history) % self.log_every == 0:
+                print(f"    twin: {len(self.history)} adım, en iyi TVD {min(self.history):.4f}", flush=True)
             return loss
 
         edge_names, pair_names = self._feature_names()
