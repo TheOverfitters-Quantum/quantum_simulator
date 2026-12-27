@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from app.ml.features import DeviceTable, RunView
+from app.ml.features import RUN_FEATURES, DeviceTable, RunView
 from quant_core.distributions import Distribution
 from quant_core.metrics import tvd
 
@@ -56,6 +56,7 @@ TWIN_FEATURE_SETS = {
 }
 THETA_MAX = 1.0
 PHI_MAX = 0.5
+_ACTIVE = RUN_FEATURES.index("active_qubits")
 
 
 def _log(x: float | None, default: float = 1.0) -> float:
@@ -236,9 +237,14 @@ class LearnedTwin:
         self.x_center_p = np.r_[0.0, all_p[:, 1:].mean(0)]
 
         # (circuit, device) → that pair's references (one per drift).
+        # Only circuits the density matrix can hold: the objective must be smooth and
+        # cheap; larger ones are still predicted (from trajectories) with the fitted law.
+        from quant_core.simulation import DENSITY_MATRIX_MAX_QUBITS
+
         refs: dict[tuple[str, str], list[Distribution]] = defaultdict(list)
         for v in views:
-            refs[(v.run.circuit_id, v.run.device_id)].append(v.run.reference)
+            if v.run_features[_ACTIVE] <= DENSITY_MATRIX_MAX_QUBITS:
+                refs[(v.run.circuit_id, v.run.device_id)].append(v.run.reference)
         keys = sorted(refs)
         random.Random(self.seed).shuffle(keys)
         keys = sorted(keys[: self.max_pairs])

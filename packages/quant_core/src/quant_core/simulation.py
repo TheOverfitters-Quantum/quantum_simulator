@@ -447,6 +447,8 @@ def inject_systematic(transpiled: QuantumCircuit, real: SystematicRealization) -
 # Above this many active qubits the density matrix (16·4^n bytes: 256 MB at 12, 64 GB
 # at 16) is never used; Aer's automatic choice would pick it whenever shots > 2^n.
 DENSITY_MATRIX_MAX_QUBITS = 12
+# exact_noisy_distributions above that limit: state-vector trajectories averaged.
+EXACT_TRAJECTORIES = 256
 
 
 class SimulationTooLarge(Exception):
@@ -536,6 +538,11 @@ def exact_noisy_distributions(
     and readout error is applied analytically from the reported calibration. The result
     is smooth in the parameters, which is why the learned noise model is optimised with
     it. Measurements must be at the end of the circuit.
+
+    Above ``DENSITY_MATRIX_MAX_QUBITS`` active qubits the density matrix does not fit
+    (64 GB at 16), so those circuits get the mean probabilities of
+    ``EXACT_TRAJECTORIES`` state-vector trajectories instead (fixed seed, so the same
+    input gives the same output). That is an estimate, not exact.
     """
     import numpy as np
     from qiskit_aer import AerSimulator
@@ -552,11 +559,18 @@ def exact_noisy_distributions(
         prepared.append(body)
         layouts.append((qc.num_clbits, clbits, qubits))
 
-    sim = AerSimulator(method="density_matrix", noise_model=noise_model)
-    result = sim.run(prepared, shots=1, seed_simulator=0).result()
+    small = [i for i, qc in enumerate(prepared) if active_qubit_count(qc) <= DENSITY_MATRIX_MAX_QUBITS]
+    large = [i for i in range(len(prepared)) if i not in set(small)]
+    raw: dict[int, np.ndarray] = {}
+    for idx, method, shots in ((small, "density_matrix", 1), (large, "statevector", EXACT_TRAJECTORIES)):
+        if not idx:
+            continue
+        sim = AerSimulator(method=method, noise_model=noise_model)
+        result = sim.run([prepared[i] for i in idx], shots=shots, seed_simulator=0).result()
+        raw.update({i: np.asarray(result.data(j)["p"], dtype=float) for j, i in enumerate(idx)})
     out = []
     for i, (num_clbits, clbits, qubits) in enumerate(layouts):
-        probs = np.asarray(result.data(i)["p"], dtype=float)
+        probs = raw[i]
         k = len(qubits)
         tensor = probs.reshape([2] * k) if k else probs
         for pos, mat in enumerate(_readout_matrices(device_id, qubits, asymmetric_readout)):

@@ -143,6 +143,23 @@ def test_exact_noisy_matches_sampling():
         assert M.tvd(d, sampled) < 0.01
 
 
+def test_exact_noisy_uses_trajectories_above_density_matrix_limit(monkeypatch):
+    """Circuits too large for the density matrix get averaged trajectories, in input order."""
+    nm = S.reference_noise_model(S.sample_drift(DEV, 0, S.no_drift_spec()))
+    real = S.systematic_realization(DEV)
+    circuits = [S.inject_systematic(transpile_for_device(B.build(f, n).circuit, get_backend(DEV)).circuit, real)
+                for f, n in [("ghz", 4), ("bv", 2), ("clifford", 3)]]
+    exact = S.exact_noisy_distributions(circuits, DEV, nm)
+    monkeypatch.setattr(S, "DENSITY_MATRIX_MAX_QUBITS", 2)   # bv-2 stays exact, the others not
+    mixed = S.exact_noisy_distributions(circuits, DEV, nm)
+    assert mixed == S.exact_noisy_distributions(circuits, DEV, nm)   # fixed seed
+    assert M.tvd(mixed[1], exact[1]) < 1e-9
+    assert M.tvd(mixed[0], exact[0]) > 1e-6   # ghz-4 really went through trajectories
+    for a, b in zip(mixed, exact):
+        assert a.shots is None and a.num_bits == b.num_bits
+        assert M.tvd(a, b) < 0.05
+
+
 def test_exact_noisy_readout_asymmetry_on_basis_state():
     """Preparing |1⟩ and measuring must read 0 with the reported prob_meas0_prep1."""
     qc = QuantumCircuit(1, 1)
