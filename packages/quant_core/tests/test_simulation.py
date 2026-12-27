@@ -160,6 +160,23 @@ def test_exact_noisy_uses_trajectories_above_density_matrix_limit(monkeypatch):
         assert M.tvd(a, b) < 0.05
 
 
+@pytest.mark.parametrize("device", [DEV, "fake_kingston"])
+def test_exact_noisy_compact_matches_full_device(device):
+    """Simulating on the active qubits with the cut-down noise model changes nothing."""
+    nm = S.reference_noise_model(S.sample_drift(device, 0, S.no_drift_spec()))
+    real = S.systematic_realization(device)
+    circuits = [S.inject_systematic(transpile_for_device(B.build(f, n).circuit, get_backend(device)).circuit, real)
+                for f, n in [("ghz", 4), ("bv", 3), ("clifford", 2), ("hea", 3), ("grover", 3)]]
+    idle = QuantumCircuit(2, 2)
+    idle.x(0)
+    idle.measure([0, 1], [0, 1])                       # qubit 1 is measured without any gate
+    circuits.append(transpile_for_device(idle, get_backend(device)).circuit)
+    full = S.exact_noisy_distributions(circuits, device, nm, compact=False)
+    packed = S.exact_noisy_distributions(circuits, device, nm)
+    for a, b in zip(packed, full):
+        assert M.tvd(a, b) < 1e-9
+
+
 def test_exact_noisy_readout_asymmetry_on_basis_state():
     """Preparing |1⟩ and measuring must read 0 with the reported prob_meas0_prep1."""
     qc = QuantumCircuit(1, 1)

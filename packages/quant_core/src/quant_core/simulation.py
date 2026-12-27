@@ -529,8 +529,50 @@ def _readout_matrices(device_id: str, qubits: list[int], asymmetric: bool) -> li
     return mats
 
 
+_COMPACT_CACHE: dict = {}
+
+
+def _compact(body: QuantumCircuit, noise_model, keep: list[int] = ()):
+    """``body`` moved onto its active qubits, with the noise model restricted to them.
+
+    Returns (circuit, noise model, physical → compact index), or None when the circuit
+    cannot be moved (delays: the noise model's relaxation pass works on physical
+    qubits). ``keep``: qubits to carry over even without gates (measured ones).
+    Readout errors are left out: the caller applies readout analytically.
+    """
+    from qiskit_aer.noise import NoiseModel
+
+    if any(ins.operation.name == "delay" for ins in body.data):
+        return None
+    active = sorted({
+        body.find_bit(q).index for ins in body.data if ins.operation.name != "barrier" for q in ins.qubits
+    } | set(keep))
+    index = {q: i for i, q in enumerate(active)}
+    packed = QuantumCircuit(max(len(active), 1), body.num_clbits)
+    for ins in body.data:
+        if ins.operation.name == "barrier":
+            continue
+        packed.append(ins.operation, [index[body.find_bit(q).index] for q in ins.qubits],
+                      [body.find_bit(c).index for c in ins.clbits])
+    key = (id(noise_model), tuple(active))
+    hit = _COMPACT_CACHE.get(key)
+    if hit is None or hit[0] is not noise_model:
+        model = NoiseModel(basis_gates=sorted(noise_model.basis_gates))
+        for name, error in noise_model._default_quantum_errors.items():
+            model.add_all_qubit_quantum_error(error, name, warnings=False)
+        for name, by_qubits in noise_model._local_quantum_errors.items():
+            for qs, error in by_qubits.items():
+                if all(q in index for q in qs):
+                    model.add_quantum_error(error, name, [index[q] for q in qs], warnings=False)
+        if len(_COMPACT_CACHE) > 50_000:
+            _COMPACT_CACHE.clear()
+        hit = _COMPACT_CACHE[key] = (noise_model, model)
+    return packed, hit[1], index
+
+
 def exact_noisy_distributions(
-    circuits: list[QuantumCircuit], device_id: str, noise_model, asymmetric_readout: bool = True
+    circuits: list[QuantumCircuit], device_id: str, noise_model, asymmetric_readout: bool = True,
+    compact: bool = True,
 ) -> list[Distribution]:
     """Noisy output distribution of transpiled circuits, without shot noise.
 
@@ -543,34 +585,35 @@ def exact_noisy_distributions(
     (64 GB at 16), so those circuits get the mean probabilities of
     ``EXACT_TRAJECTORIES`` state-vector trajectories instead (fixed seed, so the same
     input gives the same output). That is an estimate, not exact.
+
+    ``compact``: each circuit is simulated on its active qubits only, with the noise
+    model cut down to them (``_compact``). The result is the same; on a 127/156-qubit
+    device it is much faster, because Aer otherwise handles the whole device's noise
+    model for every circuit.
     """
     import numpy as np
     from qiskit_aer import AerSimulator
 
-    prepared, layouts = [], []
+    out = []
     for qc in circuits:
         mapping = _final_measurements(qc)
         if mapping is None:
             raise ValueError("Kesin dağılım için ölçümler devre sonunda olmalı.")
         clbits = sorted(mapping)
         qubits = [mapping[c] for c in clbits]
+        num_clbits = qc.num_clbits
         body = qc.remove_final_measurements(inplace=False)
-        body.save_probabilities(qubits, label="p")
-        prepared.append(body)
-        layouts.append((qc.num_clbits, clbits, qubits))
-
-    small = [i for i, qc in enumerate(prepared) if active_qubit_count(qc) <= DENSITY_MATRIX_MAX_QUBITS]
-    large = [i for i in range(len(prepared)) if i not in set(small)]
-    raw: dict[int, np.ndarray] = {}
-    for idx, method, shots in ((small, "density_matrix", 1), (large, "statevector", EXACT_TRAJECTORIES)):
-        if not idx:
-            continue
-        sim = AerSimulator(method=method, noise_model=noise_model)
-        result = sim.run([prepared[i] for i in idx], shots=shots, seed_simulator=0).result()
-        raw.update({i: np.asarray(result.data(j)["p"], dtype=float) for j, i in enumerate(idx)})
-    out = []
-    for i, (num_clbits, clbits, qubits) in enumerate(layouts):
-        probs = raw[i]
+        model, measured = noise_model, qubits
+        if compact:
+            packed = _compact(body, noise_model, qubits)
+            if packed is not None:
+                body, model, index = packed
+                measured = [index[q] for q in qubits]
+        body.save_probabilities(measured, label="p")
+        large = active_qubit_count(body) > DENSITY_MATRIX_MAX_QUBITS
+        method, shots = ("statevector", EXACT_TRAJECTORIES) if large else ("density_matrix", 1)
+        result = AerSimulator(method=method, noise_model=model).run(body, shots=shots, seed_simulator=0).result()
+        probs = np.asarray(result.data(0)["p"], dtype=float)
         k = len(qubits)
         tensor = probs.reshape([2] * k) if k else probs
         for pos, mat in enumerate(_readout_matrices(device_id, qubits, asymmetric_readout)):
