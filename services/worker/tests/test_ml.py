@@ -47,6 +47,22 @@ def test_readout_fix_respects_bit_order_and_unmeasured():
     assert fixed.get("10") == 0 and fixed.get("11") == 0
 
 
+@pytest.mark.parametrize("e", [0.5, 0.505, 0.495])
+def test_readout_fix_leaves_dead_qubits_alone(e):
+    # fake_cusco reports readout_error 0.5 (prob_meas1_prep0 = 1, prob_meas0_prep1 = 0) on
+    # dead qubits; the symmetric matrix is singular there.
+    qubits = {0: {"readout_error": e, "prob_meas1_prep0": 1.0, "prob_meas0_prep1": 0.0},
+              1: {"readout_error": 0.1, "prob_meas1_prep0": 0.0, "prob_meas0_prep1": 0.2}}
+    # c0 ← dead qubit 0 (50/50), c1 ← qubit 1 holding |1⟩ under symmetric error 0.1
+    baseline = Distribution(num_bits=2, probs={"10": 0.45, "11": 0.45, "00": 0.05, "01": 0.05})
+    fixed = readout_corrected(baseline, [0, 1], qubits)
+    # c0 keeps the baseline's 50/50; c1 is corrected to the asymmetric 0.8/0.2
+    assert fixed.get("10") == pytest.approx(0.4)
+    assert fixed.get("11") == pytest.approx(0.4)
+    assert fixed.get("00") == pytest.approx(0.1)
+    assert fixed.get("01") == pytest.approx(0.1)
+
+
 def test_load_dataset_checks_integrity(dataset_dir, tmp_path):
     ds = load_dataset(dataset_dir)
     assert len(ds.devices) == 3 and len(ds.runs) == 3 * 2 * 8  # basis×3, superposition×3, bell, ghz

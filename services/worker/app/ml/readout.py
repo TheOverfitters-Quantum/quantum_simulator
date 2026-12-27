@@ -10,6 +10,11 @@ confusion matrix is undone and the asymmetric one applied:
 The result can go negative; it is clipped at zero and renormalised. A dense 2^n
 vector is built, so it is applied only up to ``MAX_DENSE_BITS``; above that the
 baseline is returned unchanged.
+
+A qubit whose symmetric error is (close to) 0.5 reads out noise: ``M_sym`` is
+singular or nearly so, the baseline carries no information about that bit, and
+undoing it would only amplify shot noise. Such bits (dead qubits in some fake
+backends, e.g. 27 on fake_cusco) are left as the baseline has them.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ import numpy as np
 from quant_core.distributions import Distribution
 
 MAX_DENSE_BITS = 14
+MIN_READOUT_CONTRAST = 0.02  # |1 - 2e| below this: the bit is noise, leave it alone
 
 
 def _bit_transforms(measured: list, qubits: dict[int, dict]) -> list[np.ndarray]:
@@ -28,6 +34,9 @@ def _bit_transforms(measured: list, qubits: dict[int, dict]) -> list[np.ndarray]
             mats.append(np.eye(2))
             continue
         e = cal["readout_error"] or 0.0
+        if abs(1 - 2 * e) < MIN_READOUT_CONTRAST:
+            mats.append(np.eye(2))
+            continue
         p01, p10 = cal["prob_meas1_prep0"], cal["prob_meas0_prep1"]
         # Column: true state, row: value read.
         m_sym = np.array([[1 - e, e], [e, 1 - e]])
