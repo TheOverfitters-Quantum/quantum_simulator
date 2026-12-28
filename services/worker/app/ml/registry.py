@@ -56,7 +56,7 @@ from app.ml import uncertainty as U
 from app.ml.data import Run, load_dataset
 from app.ml.features import build_view, build_views, device_table, rebase_views
 from app.ml.models import CorrectionModel
-from app.ml.twin import LearnedTwin
+from app.ml.twin import TWIN_FEATURE_SETS, LearnedTwin
 
 BUNDLE_FORMAT_VERSION = "1"
 MODEL_KIND = "twin_gbm"
@@ -376,7 +376,8 @@ def registration_payload(bundle: Path, artifact_uri: str | None = None) -> dict:
 
 def _cmd_train(a) -> None:
     dataset = load_dataset(a.data)
-    twin_options = {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals, "log_every": 25}
+    twin_options = {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals, "features": a.twin_features,
+                    "log_every": 25}
     print(f"{len(dataset.runs)} run, {len(dataset.devices)} cihaz")
     metrics = {}
     if a.cv_folds:
@@ -551,6 +552,8 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("--alpha", type=float, default=0.1)
     t.add_argument("--twin-pairs", type=int, default=400)
     t.add_argument("--twin-evals", type=int, default=250)
+    t.add_argument("--twin-features", choices=sorted(TWIN_FEATURE_SETS), default="full",
+                   help="twin yasasının özellik kümesi (KD-05 ablation); minimal: θ hata, φ frekans farkı")
     t.set_defaults(func=_cmd_train)
     pr = sub.add_parser("predict", help="bir devre ve cihaz için tahmin")
     pr.add_argument("--bundle", required=True, type=Path)

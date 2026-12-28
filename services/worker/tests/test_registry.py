@@ -26,6 +26,18 @@ def test_bundle_files_and_metadata(bundle):
     assert 0 <= m["uncertainty"]["coverage"] <= 1
 
 
+def test_train_with_minimal_twin_features(small_dataset, tmp_path):
+    R.main(["train", "--data", str(small_dataset), "--store", str(tmp_path), "--cv-folds", "0",
+            "--twin-pairs", "10", "--twin-evals", "10", "--twin-features", "minimal"])
+    (path,) = list(tmp_path.iterdir())
+    twin = R.read_metadata(path)["model"]["twin"]
+    assert twin["features"] == "minimal"
+    assert set(twin["learned_law"]["theta"]) == {"bias", "log_err"}
+    assert set(twin["learned_law"]["phi"]) == {"bias", "log_inv_detuning"}
+    predictor, _ = R.load_bundle(path)
+    assert predictor.twin.features == "minimal"
+
+
 def test_bundle_holds_no_training_data(bundle):
     predictor, _ = R.load_bundle(bundle)
     assert predictor.twin.circuits_qasm == {} and predictor.twin.calibrations == {}
