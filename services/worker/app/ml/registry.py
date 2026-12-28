@@ -377,7 +377,7 @@ def registration_payload(bundle: Path, artifact_uri: str | None = None) -> dict:
 def _cmd_train(a) -> None:
     dataset = load_dataset(a.data)
     twin_options = {"max_pairs": a.twin_pairs, "max_evals": a.twin_evals, "features": a.twin_features,
-                    "log_every": 25}
+                    "saturation": a.twin_saturation, "log_every": 25}
     print(f"{len(dataset.runs)} run, {len(dataset.devices)} cihaz")
     metrics = {}
     if a.cv_folds:
@@ -554,6 +554,8 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("--twin-evals", type=int, default=250)
     t.add_argument("--twin-features", choices=sorted(TWIN_FEATURE_SETS), default="full",
                    help="twin yasasının özellik kümesi (KD-05 ablation); minimal: θ hata, φ frekans farkı")
+    t.add_argument("--twin-saturation", action="store_true",
+                   help="twin yasalarına öğrenilen yumuşak üst sınır (KD-05 8. deneme)")
     t.set_defaults(func=_cmd_train)
     pr = sub.add_parser("predict", help="bir devre ve cihaz için tahmin")
     pr.add_argument("--bundle", required=True, type=Path)
